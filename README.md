@@ -30,7 +30,8 @@ What runs has a green dot. When you have not chosen anything, the **smart** choi
 2. the application that is chosen in IntelliJ IDEA,
 3. the only application there is, or the one that fits best.
 
-In the menu of a project, *Smart run* and *Smart debug* start the same, and *Stop* ends everything that was started here.
+In the menu of a project, *Smart run* and *Smart debug* start the same, and *Stop* ends everything that was started
+here.
 
 | Found | Started with |
 | --- | --- |
@@ -40,10 +41,12 @@ In the menu of a project, *Smart run* and *Smart debug* start the same, and *Sto
 | A `main` in a project without `pom.xml` | `javac` and `java`, with the `.jar` files in `lib` or `libs` |
 | Configurations of IntelliJ IDEA: Spring Boot, Application, JUnit, Maven, Quarkus and Tomcat | The same, with their profiles, options, arguments and variables |
 
-Right-click a `.java` file, or its tab, for **Run this file**: its `main`, its tests, or an application that uses it. While
+Right-click a `.java` file, or its tab, for **Run this file**: its `main`, its tests, or an application that uses it.
+While
 it runs, it is in the list too, so that you can stop it.
 
-**Click the sliders** beside a configuration to change its Spring profiles, VM options, arguments and Maven profiles. An empty field means
+**Click the sliders** beside a configuration to change its Spring profiles, VM options, arguments and Maven profiles.
+An empty field means
 what IntelliJ IDEA has. That is kept outside
 of the project, and IntelliJ IDEA is not changed. A profile is never chosen for you: without one from IntelliJ IDEA or
 from you, the application starts with its default.
