@@ -13,8 +13,15 @@ let jdks = [];
 let turn = 0;
 /** What is still being saved: nothing must start before. */
 let saving = Promise.resolve();
-/** The configuration whose fields are shown. */
+/** The configuration that the buttons are for. Null for the one that fits best. */
+let chosen = null;
+/** The one whose fields are shown. */
 let edited = null;
+/** What runs, by the id of its configuration, with its name. */
+let running = new Map();
+/** What was started or stopped just now, by the same id, with what is told until that is seen. */
+const pending = new Map();
+let watching = false;
 /** Counts the downloads that were started. */
 let downloads = 0;
 
@@ -63,39 +70,104 @@ const attempt = (action) => async (...values) => {
   }
 };
 
-// ---------- running ----------
+// ---------- starting and stopping ----------
 
-const start = attempt(async (id, isDebug) => {
+const configOf = (id) => found.configs.find((config) => config.id === id);
+/** What the buttons are for. It can also be something that was started from a menu. */
+const current = () => configOf(chosen) ?? (running.has(chosen) ? { id: chosen, name: running.get(chosen), title: "", module: "", own: {} } : configOf(found.smart));
+
+const start = attempt(async (isDebug) => {
   const mine = turn;
-  await saving;
-  // It would start in the project that is on screen now.
-  if (mine !== turn) return;
-  if (!isDebug) await open("run", id);
-  else {
-    // So that jdb waits for this one, and not for another one that is still there.
-    const nonce = crypto.getRandomValues(new Uint32Array(2)).join("-");
-    await open("debug", `${id}\t${nonce}`);
-    await open("attach", nonce);
+  const { id } = current();
+  pending.set(id, "Starting…");
+  drawControl();
+  try {
+    await saving;
+    // It would start in the project that is on screen now.
+    if (mine !== turn) return;
+    if (!isDebug) await open("run", id);
+    else {
+      // So that jdb waits for this one, and not for another one that is still there.
+      const nonce = crypto.getRandomValues(new Uint32Array(2)).join("-");
+      await open("debug", `${id}\t${nonce}`);
+      await open("attach", nonce);
+    }
+    // It is not known at once. When it never is, the tab tells why.
+    for (let time = 0; time < 15 && mine === turn && !running.has(id); time += 1) {
+      await wait(1000);
+      if (mine === turn) await look();
+    }
+  } finally {
+    if (mine === turn) settle(id);
   }
-  // By now it is known as the last one.
-  await wait(4000);
-  if (mine === turn) await refresh();
 });
+
+const stop = attempt(async () => {
+  const mine = turn;
+  const { id } = current();
+  pending.set(id, "Stopping…");
+  drawControl();
+  try {
+    await task("stop", id);
+    if (mine === turn) await look();
+  } finally {
+    if (mine === turn) settle(id);
+  }
+});
+
+function settle(id) {
+  pending.delete(id);
+  drawControl();
+  drawLists();
+  void watch();
+}
+
+/** Sees what runs. */
+async function look() {
+  const mine = turn;
+  const list = (await task("running")).split("\n").filter(Boolean).map((line) => line.split("\t"));
+  if (mine !== turn) return;
+  const before = JSON.stringify([...running]);
+  running = new Map(list.map(([id, title]) => [id, title]));
+  if (!found || JSON.stringify([...running]) === before) return;
+  drawControl();
+  if (!isTyping()) drawLists();
+}
+
+/** Keeps seeing it while something runs, as nobody tells when it has ended. */
+async function watch() {
+  if (watching) return;
+  watching = true;
+  try {
+    while (running.size) {
+      await wait(2500);
+      // Nobody sees it when another panel is shown.
+      if (document.documentElement.clientWidth) await look();
+    }
+  } catch {
+    // It is looked at again when the mouse is back.
+  } finally {
+    watching = false;
+  }
+}
 
 function choose(change) {
   const mine = turn;
   told = "";
-  const saved = saving.then(() => {
+  const saved = saving.catch(() => {}).then(() => {
     // The app would save it for the project that is on screen now.
     if (mine !== turn) throw new Error("The project was changed meanwhile.");
     return task("choose", JSON.stringify(change));
   });
-  // It is told once that it did not work. After that the buttons are of use again.
-  saving = saved.catch(() => {});
-  void attempt(async () => {
-    await saved;
-    await refresh();
-  })();
+  saving = saved;
+  void saved.then(refresh).catch(async (problem) => {
+    // What waits for it does not start. After that the buttons are of use again, with what is really saved.
+    if (saving === saved) saving = Promise.resolve();
+    if (mine !== turn) return;
+    told = "";
+    await refresh().catch(() => {});
+    if (mine === turn) say("status", problem.message, true);
+  });
 }
 
 // ---------- drawing ----------
@@ -133,36 +205,82 @@ function fields(config) {
   return make("div", { className: "edit" }, ...(parts.length ? parts : [make("p", { className: "hint" }, "There is nothing to change here.")]));
 }
 
-function configItem(config) {
-  const isOpen = edited === config.id;
+/** What is told behind the name. */
+function detailOf(config) {
   const profile = config.own.profiles ?? config.profile;
-  const detail = [config.module, profile].filter((text) => text && text !== config.name).join(" · ");
+  return [config.module, profile].filter((text) => text && text !== config.name).join(" · ");
+}
+
+/** Choosing is all that a row does: what starts and stops is above, once for all. */
+function configItem(config) {
+  const isChosen = current()?.id === config.id;
+  const isOpen = edited === config.id;
   const text = make(
     "button",
-    { type: "button", className: "text", title: `${config.title}${config.intellij ? ", from IntelliJ IDEA" : ""}\nClick to change how it is started` },
+    { type: "button", className: "text", title: `${config.title}${config.intellij ? ", from IntelliJ IDEA" : ""}` },
     make("span", { className: "name" }, config.name),
-    make("span", { className: "detail" }, detail),
+    make("span", { className: "detail" }, ` ${detailOf(config)}`),
   );
-  text.setAttribute("aria-expanded", String(isOpen));
+  text.setAttribute("aria-pressed", String(isChosen));
   text.onclick = () => {
-    edited = isOpen ? null : config.id;
+    chosen = config.id;
+    drawControl();
     drawLists();
   };
-  const kind = make("span", { className: `kind ${config.type}`, title: config.title }, LETTERS[config.type]);
-  const buttons = [iconButton("run", `Run ${config.name}`, () => void start(config.id, false))];
-  if (config.type !== "maven") buttons.push(iconButton("debug", `Debug ${config.name}`, () => void start(config.id, true)));
-  return make("li", { className: isOpen ? "open" : "" }, make("div", { className: "row" }, kind, text, ...buttons), ...(isOpen ? [fields(config)] : []));
+  const parts = [make("span", { className: `kind ${config.type}`, title: config.title }, LETTERS[config.type]), text];
+  if (running.has(config.id)) parts.push(make("span", { className: "dot", title: "Runs" }), make("span", { className: "detail" }, "Running"));
+  const options = iconButton("options", `Change how ${config.name} is started`, () => {
+    edited = isOpen ? null : config.id;
+    chosen = config.id;
+    drawControl();
+    drawLists();
+  });
+  options.setAttribute("aria-expanded", String(isOpen));
+  parts.push(options);
+  return make("li", { className: isChosen ? "chosen-row" : "" }, make("div", { className: "row" }, ...parts), ...(isOpen ? [fields(config)] : []));
+}
+
+/** Something that was started from the menu of a file, and is in no list. */
+function otherItem([id, title]) {
+  const text = make("button", { type: "button", className: "text" }, make("span", { className: "name" }, title));
+  text.setAttribute("aria-pressed", String(chosen === id));
+  text.onclick = () => {
+    chosen = id;
+    drawControl();
+    drawLists();
+  };
+  return make("li", { className: chosen === id ? "chosen-row" : "" }, make("div", { className: "row" }, text, make("span", { className: "dot" }), make("span", { className: "detail" }, "Running")));
+}
+
+function drawControl() {
+  const config = current();
+  at("control").hidden = !config;
+  if (!config) return;
+  const { id, title, type } = config;
+  const isRunning = running.has(id);
+  const isKnown = Boolean(configOf(id));
+  const doing = pending.get(id);
+  at("chosen-name").textContent = config.name;
+  at("chosen-detail").textContent = detailOf(config);
+  at("run").disabled = isRunning || Boolean(doing) || !isKnown;
+  at("debug").disabled = isRunning || Boolean(doing) || !isKnown || type === "maven";
+  // Also while it is starting: that can take long, and be a mistake.
+  at("stop").disabled = !isRunning || doing === "Stopping…";
+  const why = id === found.smart ? `${title}, ${found.reason}` : title;
+  say("state", doing && !(isRunning && doing === "Starting…") ? doing : isRunning ? "Running" : why);
 }
 
 function drawLists() {
   const applications = found.configs.filter(({ application }) => application);
   const others = found.configs.filter(({ application }) => !application);
   const parts = [];
-  if (applications.length) parts.push(make("h2", {}, "Applications"), make("ul", {}, ...applications.map(configItem)));
+  if (applications.length) parts.push(make("h2", {}, "Applications: choose one"), make("ul", {}, ...applications.map(configItem)));
   if (others.length) {
     const isOpen = at("lists").querySelector("details")?.open || others.some(({ id }) => id === edited);
     parts.push(make("details", { open: isOpen }, make("summary", {}, `Tests and Maven from IntelliJ IDEA (${others.length})`), make("ul", {}, ...others.map(configItem))));
   }
+  const unknown = [...running].filter(([id]) => !configOf(id));
+  if (unknown.length) parts.unshift(make("h2", {}, "Started from a menu"), make("ul", {}, ...unknown.map(otherItem)));
   at("lists").replaceChildren(...parts);
 }
 
@@ -201,19 +319,10 @@ function drawJava() {
 }
 
 function draw() {
-  const { configs, smart, reason, breakpoints, tomcats, trusted } = found;
+  const { configs, breakpoints, tomcats, trusted } = found;
   at("allow").hidden = trusted;
-  const best = configs.find(({ id }) => id === smart);
   say("status", configs.length ? "" : "Nothing was found that can be started: no main, no Quarkus and no .war.");
-  at("smart").hidden = !best;
-  if (best) {
-    at("smart-run").replaceChildren(icon("run"), make("span", {}, best.name));
-    at("smart-run").title = `Smart run: ${best.title} in ${best.module || "this project"}`;
-    at("smart-run").onclick = () => void start(best.id, false);
-    at("smart-debug").onclick = () => void start(best.id, true);
-    at("smart-debug").hidden = best.type === "maven";
-    say("smart-reason", `${best.title}, ${reason}`);
-  }
+  drawControl();
   drawLists();
   at("breakpoints-box").hidden = !breakpoints.length;
   at("breakpoints").replaceChildren(
@@ -238,10 +347,13 @@ function draw() {
 
 // ---------- reading ----------
 
+/** Then nothing is drawn anew, which would take away what is being typed. */
+const isTyping = () => at("lists").contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+
 /** Reads the project again. Nothing is drawn when nothing is different. */
 async function refresh() {
   const mine = turn;
-  await saving;
+  await saving.catch(() => {});
   const list = await task("jdks");
   if (mine !== turn) return;
   jdks = list
@@ -258,8 +370,7 @@ async function refresh() {
     throw problem;
   }
   if (mine !== turn || text + list === told) return;
-  // What is being typed is not taken away.
-  if (at("lists").contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  if (isTyping()) return;
   told = text + list;
   found = JSON.parse(text);
   draw();
@@ -271,7 +382,10 @@ const showProject = attempt(async () => {
   found = null;
   told = "";
   edited = null;
-  for (const id of ["smart", "allow", "breakpoints-box", "java"]) at(id).hidden = true;
+  chosen = null;
+  running = new Map();
+  pending.clear();
+  for (const id of ["control", "allow", "breakpoints-box", "java"]) at(id).hidden = true;
   at("lists").replaceChildren();
   say("tomcat", "");
   say("status", "");
@@ -281,6 +395,8 @@ const showProject = attempt(async () => {
   say("status", "Looking at the project…");
   try {
     await refresh();
+    await look();
+    void watch();
   } finally {
     if (mine === turn) void listReleases();
   }
@@ -322,6 +438,9 @@ const remove = attempt(async (version, home) => {
   say("download-status", `Java ${version} is removed.`);
 });
 
+at("run").onclick = () => void start(false);
+at("debug").onclick = () => void start(true);
+at("stop").onclick = () => void stop();
 at("allow-yes").onclick = () => choose({ trusted: true });
 at("jdk").onchange = () => choose({ jdk: at("jdk").value || null });
 at("download").onclick = () => void download();
@@ -330,7 +449,11 @@ let last = 0;
 document.documentElement.addEventListener("mouseenter", () => {
   if (!found || Date.now() - last < 3000) return;
   last = Date.now();
-  void attempt(refresh)();
+  void attempt(async () => {
+    await refresh();
+    await look();
+    void watch();
+  })();
 });
 onProject(() => void showProject());
 await showProject();

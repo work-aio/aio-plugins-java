@@ -15,15 +15,22 @@ download it.
 2. Enter `github.com/work-aio/aio-plugins-java`, press `Enter`, look at the programs that are shown, and click *Install*.
 3. Choose a project and click *Java*.
 
-## Run and debug
+## Run, debug and stop
 
-The green button is **Smart run**. It starts, in this order:
+There is one set of buttons at the top, for what is chosen in the list below:
+
+- **Run** starts it in a tab.
+- **Debug** starts it for the debugger, see [Debugging](#debugging).
+- **Stop** ends it, also while Maven is still compiling. It can end in good order; after 8 seconds it is ended by force.
+  `Ctrl+C` in its tab does the same.
+
+What runs has a green dot. When you have not chosen anything, the **smart** choice counts, in this order:
 
 1. what was started last in this project,
-2. what is chosen in IntelliJ IDEA,
+2. the application that is chosen in IntelliJ IDEA,
 3. the only application there is, or the one that fits best.
 
-All others are listed below it. Each runs in a tab, where you stop it with `Ctrl+C`.
+In the menu of a project, *Smart run* and *Smart debug* start the same, and *Stop* ends everything that was started here.
 
 | Found | Started with |
 | --- | --- |
@@ -33,9 +40,10 @@ All others are listed below it. Each runs in a tab, where you stop it with `Ctrl
 | A `main` in a project without `pom.xml` | `javac` and `java`, with the `.jar` files in `lib` or `libs` |
 | Configurations of IntelliJ IDEA: Spring Boot, Application, JUnit, Maven, Quarkus and Tomcat | The same, with their profiles, options, arguments and variables |
 
-Right-click a `.java` file, or its tab, for **Run this file**: its `main`, its tests, or an application that uses it.
+Right-click a `.java` file, or its tab, for **Run this file**: its `main`, its tests, or an application that uses it. While
+it runs, it is in the list too, so that you can stop it.
 
-**Click a configuration** to change its Spring profiles, VM options, arguments and Maven profiles. An empty field means
+**Click the sliders** beside a configuration to change its Spring profiles, VM options, arguments and Maven profiles. An empty field means
 what IntelliJ IDEA has. That is kept outside
 of the project, and IntelliJ IDEA is not changed. A profile is never chosen for you: without one from IntelliJ IDEA or
 from you, the application starts with its default.
@@ -97,6 +105,7 @@ here.
 | | |
 | --- | --- |
 | *This needs a JDK of version 17 or later* | Download 21 or 25 in the tab |
+| It still runs after its tab was closed | Choose it in the list and click *Stop* |
 | *There is no Maven on this Mac* | Install [aio-plugins-java-maven](https://github.com/work-aio/aio-plugins-java-maven) and download one there |
 | *No Tomcat … was found* | Unpack one into your home folder. Up to version 9 for `javax.servlet`, 10 and later for `jakarta.servlet` |
 | *The libraries of this project could not be read* | Maven tells why. Run the project once, and look at the tab |

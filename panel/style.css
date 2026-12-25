@@ -96,22 +96,48 @@ button.small {
   outline-offset: 1px;
 }
 
-.smart {
+.control {
+  padding: 2px 0 4px;
+}
+
+.chosen {
+  margin: 0 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.buttons {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.smart .hint {
-  grid-column: 1 / -1;
+.buttons button {
+  justify-content: center;
 }
 
-.main {
+.run {
   border-color: #4c7a3d;
   background: #2b3d27;
 }
 
-.main span,
+.debug {
+  border-color: #7d5a2e;
+  background: #3b2f20;
+}
+
+.stop {
+  border-color: #8a3f4b;
+  background: #45242e;
+}
+
+.buttons button:disabled {
+  border-color: #424552;
+  background: none;
+  opacity: 0.4;
+}
+
 .name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -121,6 +147,10 @@ button.small {
 .line {
   display: flex;
   gap: 8px;
+}
+
+.line button {
+  flex: none;
 }
 
 ul {
@@ -143,7 +173,7 @@ ul {
   background: #2d2f38;
 }
 
-.open > .row {
+.chosen-row > .row {
   background: #32353f;
 }
 
@@ -158,7 +188,7 @@ ul {
   text-align: left;
 }
 
-.row .detail {
+.detail {
   overflow: hidden;
   color: #9ca0b0;
   text-overflow: ellipsis;
@@ -196,6 +226,14 @@ ul {
 
 .kind.junit {
   background: #c9a0e8;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5fe08a;
 }
 
 .edit {

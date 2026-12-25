@@ -9,6 +9,8 @@ import java.util.Map;
 /** Breakpoints of a project, and jdb, which is started with them. */
 final class Debugger {
     private static final long PATIENCE = 15 * 60;
+    /** In seconds: until then a program that was started at the same time may not be known yet. */
+    private static final long START = 20;
 
     private final Project project;
     private final Settings settings;
@@ -63,6 +65,7 @@ final class Debugger {
             if (second > PATIENCE) throw new Problem("The program did not start.");
             List<String> told = Files.exists(state(settings)) ? Files.readAllLines(state(settings)) : List.of();
             if (told.size() == 2 && (nonce.isEmpty() || told.get(0).equals(nonce)) && isOpen(told.get(1))) port = told.get(1);
+            else if (second > START && !isRunning(nonce)) throw new Problem("No program waits for the debugger. Start one with \"Debug\" in the Java tab.");
             else Thread.sleep(1000);
         }
         String sources = String.join(":", project.sources(true).stream().map(Path::toString).toList());
@@ -87,6 +90,13 @@ final class Debugger {
         keyboard.setDaemon(true);
         keyboard.start();
         System.exit(jdb.waitFor());
+    }
+
+    /** Whether the program, or any one that is debugged, still runs or is still compiled. */
+    private static boolean isRunning(String nonce) throws IOException {
+        Process list = new ProcessBuilder("/bin/bash", System.getenv("AIO_PLUGIN") + "/scripts/running.sh").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        return new String(list.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).lines()
+            .map(line -> line.split("\t", -1)).anyMatch(fields -> fields.length == 3 && !fields[2].isEmpty() && (nonce.isEmpty() || fields[2].equals(nonce)));
     }
 
     /** Connecting to see whether somebody is there would count as the debugger. */

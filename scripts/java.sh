@@ -18,6 +18,6 @@ if [ ! -d "$classes" ]; then
   # Two can be at this at the same time. A link is made at once or not at all, and one of them is enough.
   ln -sn "$work" "$classes" 2> /dev/null || rm -r "$work"
 fi
-export AIO_JDKS AIO_DATA="$data" AIO_HOME="$home"
+export AIO_JDKS AIO_DATA="$data" AIO_HOME="$home" AIO_PLUGIN="$plugin"
 exec "$home/bin/java" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
   -Dstderr.encoding=UTF-8 -cp "$classes" Main "$@"

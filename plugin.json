@@ -12,6 +12,9 @@
     { "id": "run-file", "title": "Java: Run this file", "kind": "run", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "run", "file", "${file}"] },
     { "id": "debug-file", "title": "Java: Debug this file", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "debug", "file", "${file}"] },
     { "id": "breakpoint", "title": "Java: Set or remove a breakpoint", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "breakpoint", "${file}", "${line}"] },
+    { "id": "stop-all", "title": "Java: Stop", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/running.sh", "stop-all"] },
+    { "id": "running", "title": "List what runs", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/running.sh"] },
+    { "id": "stop", "title": "Stop what was started", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/running.sh", "stop"] },
     { "id": "download", "title": "Java: Download", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/download.sh", "${input}"] },
     { "id": "find", "title": "Find out how the project is started", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "find"] },
     { "id": "choose", "title": "Save what was chosen", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "choose"] },
@@ -24,6 +27,7 @@
   "menus": [
     { "in": "project", "command": "run" },
     { "in": "project", "command": "debug" },
+    { "in": "project", "command": "stop-all" },
     { "in": "project", "command": "attach" },
     { "in": "file", "command": "run-file", "files": ["*.java"] },
     { "in": "file", "command": "debug-file", "files": ["*.java"] },

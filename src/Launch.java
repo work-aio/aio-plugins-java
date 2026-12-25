@@ -45,6 +45,7 @@ final class Launch {
         int port = nonce == null ? 0 : freePort();
 
         line("set", "-e");
+        line("started", config.id(), config.name, nonce == null ? "" : nonce);
         line("cd", project.top.toString());
         line("export", "JAVA_HOME=" + jdk.home());
         say(config.name + " · " + titleOf(config) + (config.profiles.isEmpty() ? "" : " · profile " + config.profiles) + " · Java " + jdk.version());

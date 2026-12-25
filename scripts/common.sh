@@ -6,6 +6,14 @@ downloads="$data/jdks"
 plugin="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 list=https://corretto.github.io/corretto-downloads/latest_links/indexmap_with_checksum.json
 
+# What was started in the project that this runs in; see running.sh.
+running="$data/running/$(pwd -P | shasum | cut -c1-24)"
+
+# When a program was started. Together with its number that tells it from all others.
+began() {
+  LC_ALL=C /bin/ps -o lstart= -p "$1" 2> /dev/null || true
+}
+
 fail() {
   echo "$1" >&2
   exit 1
