@@ -1,0 +1,46 @@
+{
+  "api": 1,
+  "name": "Java",
+  "description": "Finds and downloads versions of Java, finds out how a project is started, and runs and debugs it.",
+  "panels": [
+    { "id": "main", "title": "Java", "page": "panel/index.html", "first": true }
+  ],
+  "commands": [
+    { "id": "run", "title": "Java: Smart run", "kind": "run", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "run", "${input}"] },
+    { "id": "debug", "title": "Java: Smart debug", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "debug", "${input}"] },
+    { "id": "attach", "title": "Java: Attach debugger", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "attach", "${input}"] },
+    { "id": "run-file", "title": "Java: Run this file", "kind": "run", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "run", "file", "${file}"] },
+    { "id": "debug-file", "title": "Java: Debug this file", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/run.sh", "debug", "file", "${file}"] },
+    { "id": "breakpoint", "title": "Java: Set or remove a breakpoint", "kind": "debug", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "breakpoint", "${file}", "${line}"] },
+    { "id": "download", "title": "Java: Download", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/download.sh", "${input}"] },
+    { "id": "find", "title": "Find out how the project is started", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "find"] },
+    { "id": "choose", "title": "Save what was chosen", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "choose"] },
+    { "id": "unbreak", "title": "Remove a breakpoint", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "unbreak"] },
+    { "id": "source", "title": "Find the code of a library", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/java.sh", "source"] },
+    { "id": "jdks", "title": "List the versions of Java on this Mac", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/jdks.sh"] },
+    { "id": "releases", "title": "List versions of Java to download", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/releases.sh"] },
+    { "id": "remove", "title": "Remove a downloaded version of Java", "kind": "task", "run": ["/bin/bash", "${plugin}/scripts/remove.sh"] }
+  ],
+  "menus": [
+    { "in": "project", "command": "run" },
+    { "in": "project", "command": "debug" },
+    { "in": "project", "command": "attach" },
+    { "in": "file", "command": "run-file", "files": ["*.java"] },
+    { "in": "file", "command": "debug-file", "files": ["*.java"] },
+    { "in": "tab", "command": "run-file", "files": ["*.java"] },
+    { "in": "tab", "command": "debug-file", "files": ["*.java"] },
+    { "in": "code", "command": "breakpoint", "files": ["*.java"] }
+  ],
+  "checks": [
+    {
+      "id": "syntax",
+      "title": "Java syntax",
+      "files": ["*.java"],
+      "run": ["/bin/bash", "${plugin}/scripts/java.sh", "syntax", "${file}"],
+      "pattern": "^(?<file>/.+\\.java):(?<line>\\d+):(?<column>\\d+): (?<message>.+)$"
+    }
+  ],
+  "sources": [
+    { "command": "source", "files": ["*.java"] }
+  ]
+}

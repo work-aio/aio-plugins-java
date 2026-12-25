@@ -1,0 +1,331 @@
+import { onProject, open, project, run } from "./bridge.js";
+
+const LETTERS = { spring: "S", quarkus: "Q", tomcat: "T", java: "J", junit: "U", maven: "M" };
+const SVG = "http://www.w3.org/2000/svg";
+
+const at = (id) => document.getElementById(id);
+const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+/** What was found out about the project on screen, and the text that told it. */
+let found = null;
+let told = "";
+let jdks = [];
+/** Counts the projects that were on screen. An answer to an earlier one is of no use any more. */
+let turn = 0;
+/** What is still being saved: nothing must start before. */
+let saving = Promise.resolve();
+/** The configuration whose fields are shown. */
+let edited = null;
+
+function make(tag, properties = {}, ...children) {
+  const element = Object.assign(document.createElement(tag), properties);
+  // As text, never as HTML: names come from files that somebody else may have written.
+  element.append(...children);
+  return element;
+}
+
+function icon(name) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG, "use");
+  use.setAttribute("href", `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function iconButton(name, title, onclick) {
+  const button = make("button", { type: "button", className: "small", title, onclick }, icon(name));
+  button.setAttribute("aria-label", title);
+  return button;
+}
+
+function say(id, message, isError = false) {
+  at(id).textContent = message;
+  at(id).classList.toggle("error", isError);
+}
+
+/** Runs a command in the background and gives what it printed. */
+async function task(command, input) {
+  const { code, output, error } = await run(command, input);
+  if (code !== 0) throw new Error(error.trim() || "It was stopped.");
+  return output;
+}
+
+/** For what the user started: tells when it did not work. */
+const attempt = (action) => async (...values) => {
+  const mine = turn;
+  try {
+    await action(...values);
+  } catch (problem) {
+    if (mine === turn) say("status", problem.message, true);
+  }
+};
+
+// ---------- running ----------
+
+const start = attempt(async (id, isDebug) => {
+  const mine = turn;
+  await saving;
+  // It would start in the project that is on screen now.
+  if (mine !== turn) return;
+  if (!isDebug) await open("run", id);
+  else {
+    // So that jdb waits for this one, and not for another one that is still there.
+    const nonce = crypto.getRandomValues(new Uint32Array(2)).join("-");
+    await open("debug", `${id}\t${nonce}`);
+    await open("attach", nonce);
+  }
+  // By now it is known as the last one.
+  await wait(4000);
+  if (mine === turn) await refresh();
+});
+
+function choose(change) {
+  const mine = turn;
+  told = "";
+  saving = saving.catch(() => {}).then(() => {
+    // The app would save it for the project that is on screen now.
+    if (mine !== turn) throw new Error("The project was changed meanwhile.");
+    return task("choose", JSON.stringify(change));
+  });
+  void attempt(async () => {
+    await saving;
+    await refresh();
+  })();
+}
+
+// ---------- drawing ----------
+
+function field(config, name, label, { placeholder = "", choices = [] } = {}) {
+  const id = `field-${name}`;
+  const input = make("input", { id, type: "text", value: config.own[name] ?? "", placeholder, spellcheck: false, autocomplete: "off" });
+  input.onchange = () => choose({ config: config.id, [name]: input.value.trim() });
+  const parts = [make("label", { htmlFor: id }, label), input];
+  if (choices.length) {
+    input.setAttribute("list", `${id}-choices`);
+    parts.push(make("datalist", { id: `${id}-choices` }, ...choices.map((value) => make("option", { value }))));
+  }
+  return parts;
+}
+
+function fields(config) {
+  const { type, hidden, own } = config;
+  const kept = (what) => (hidden.includes(what) ? "Set in IntelliJ IDEA" : "");
+  const parts = [];
+  if (["spring", "quarkus", "tomcat"].includes(type)) {
+    parts.push(...field(config, "profiles", type === "quarkus" ? "Profile of Quarkus" : "Spring profiles", { placeholder: config.profile, choices: config.choices }));
+  }
+  if (type !== "maven") parts.push(...field(config, "vm", "VM options", { placeholder: kept("VM options") }));
+  if (["spring", "quarkus", "java"].includes(type)) parts.push(...field(config, "arguments", "Arguments", { placeholder: kept("arguments") }));
+  if (type !== "maven" && config.module) parts.push(...field(config, "maven", "Maven profiles"));
+  const variables = hidden.find((what) => what.includes("variable"));
+  if (variables) parts.push(make("p", { className: "hint" }, `${variables} from IntelliJ IDEA`));
+  if (Object.values(own).some((value) => value !== null)) {
+    parts.push(
+      make("button", { type: "button", onclick: () => choose({ config: config.id, profiles: null, vm: null, arguments: null, maven: null }) }, "Use what was there before"),
+    );
+  }
+  return make("div", { className: "edit" }, ...(parts.length ? parts : [make("p", { className: "hint" }, "There is nothing to change here.")]));
+}
+
+function configItem(config) {
+  const isOpen = edited === config.id;
+  const profile = config.own.profiles ?? config.profile;
+  const detail = [config.module, profile].filter((text) => text && text !== config.name).join(" · ");
+  const text = make(
+    "button",
+    { type: "button", className: "text", title: `${config.title}${config.intellij ? ", from IntelliJ IDEA" : ""}\nClick to change how it is started` },
+    make("span", { className: "name" }, config.name),
+    make("span", { className: "detail" }, detail),
+  );
+  text.setAttribute("aria-expanded", String(isOpen));
+  text.onclick = () => {
+    edited = isOpen ? null : config.id;
+    drawLists();
+  };
+  const kind = make("span", { className: `kind ${config.type}`, title: config.title }, LETTERS[config.type]);
+  const buttons = [iconButton("run", `Run ${config.name}`, () => void start(config.id, false))];
+  if (config.type !== "maven") buttons.push(iconButton("debug", `Debug ${config.name}`, () => void start(config.id, true)));
+  return make("li", { className: isOpen ? "open" : "" }, make("div", { className: "row" }, kind, text, ...buttons), ...(isOpen ? [fields(config)] : []));
+}
+
+function drawLists() {
+  const applications = found.configs.filter(({ application }) => application);
+  const others = found.configs.filter(({ application }) => !application);
+  const parts = [];
+  if (applications.length) parts.push(make("h2", {}, "Applications"), make("ul", {}, ...applications.map(configItem)));
+  if (others.length) {
+    const isOpen = at("lists").querySelector("details")?.open || others.some(({ id }) => id === edited);
+    parts.push(make("details", { open: isOpen }, make("summary", {}, `Tests and Maven from IntelliJ IDEA (${others.length})`), make("ul", {}, ...others.map(configItem))));
+  }
+  at("lists").replaceChildren(...parts);
+}
+
+function drawJava() {
+  at("java").hidden = false;
+  const chosen = found?.chosen ?? "";
+  const options = [make("option", { value: "" }, found?.jdk && !chosen ? `Auto (${found.jdk.version})` : "Auto")];
+  const byVersion = [...jdks].sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }));
+  for (const { version, vendor, source, home } of byVersion) {
+    options.push(make("option", { value: home }, `${version} · ${vendor === "-" || source !== "Installed" ? source : vendor}`));
+  }
+  if (chosen && !jdks.some(({ home }) => home === chosen)) options.push(make("option", { value: chosen }, "Not there any more"));
+  at("jdk").replaceChildren(...options);
+  at("jdk").value = chosen;
+  at("jdk").disabled = !found;
+  const wants = found?.wanted ? `This project is written for Java ${found.wanted}.` : "";
+  if (found && !found.jdk) say("jdk-hint", `${wants} There is none that can be used. Download one below.`, true);
+  else say("jdk-hint", [wants, found?.jdk?.home].filter(Boolean).join(" "));
+
+  at("downloaded").replaceChildren(
+    ...jdks.filter(({ source }) => source === "Downloaded").map(({ version, home }) => {
+      const button = make("button", { type: "button" }, "Remove");
+      button.onclick = () => {
+        // There are no dialogs here, so the button asks itself.
+        if (button.textContent === "Remove") {
+          button.textContent = "Really remove?";
+          button.className = "danger";
+          // WebKit does not give a button the focus when it is clicked.
+          button.focus();
+          button.onblur = () => Object.assign(button, { textContent: "Remove", className: "" });
+        } else void remove(version, home);
+      };
+      return make("li", {}, make("div", { className: "row" }, make("span", { className: "text" }, `Java ${version}`), button));
+    }),
+  );
+}
+
+function draw() {
+  const { configs, smart, reason, breakpoints, tomcats } = found;
+  const best = configs.find(({ id }) => id === smart);
+  say("status", configs.length ? "" : "Nothing was found that can be started: no main, no Quarkus and no .war.");
+  at("smart").hidden = !best;
+  if (best) {
+    at("smart-run").replaceChildren(icon("run"), make("span", {}, best.name));
+    at("smart-run").title = `Smart run: ${best.title} in ${best.module || "this project"}`;
+    at("smart-run").onclick = () => void start(best.id, false);
+    at("smart-debug").onclick = () => void start(best.id, true);
+    at("smart-debug").hidden = best.type === "maven";
+    say("smart-reason", `${best.title}, ${reason}`);
+  }
+  drawLists();
+  at("breakpoints-box").hidden = !breakpoints.length;
+  at("breakpoints").replaceChildren(
+    ...breakpoints.map((place) =>
+      make(
+        "li",
+        {},
+        make(
+          "div",
+          { className: "row" },
+          make("span", { className: "text name", title: place }, place),
+          iconButton("remove", `Remove the breakpoint ${place}`, () => void attempt(async () => (await task("unbreak", place), await refresh()))()),
+        ),
+      ),
+    ),
+  );
+  const needsTomcat = configs.some(({ type }) => type === "tomcat");
+  if (needsTomcat && !tomcats.length) say("tomcat", "No Tomcat was found. Unpack one from https://tomcat.apache.org into your home folder, or add it to IntelliJ IDEA.", true);
+  else say("tomcat", tomcats.map(({ version, home }) => `Tomcat ${version}: ${home}`).join("\n"));
+  drawJava();
+}
+
+// ---------- reading ----------
+
+/** Reads the project again. Nothing is drawn when nothing is different. */
+async function refresh() {
+  const mine = turn;
+  await saving.catch(() => {});
+  const list = await task("jdks");
+  if (mine !== turn) return;
+  jdks = list
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("\t"))
+    .map(([source, version, vendor, home]) => ({ source, version, vendor, home }));
+  let text;
+  try {
+    text = await task("find");
+  } catch (problem) {
+    // Without a JDK the rest cannot be known, but one can be downloaded.
+    if (mine === turn) drawJava();
+    throw problem;
+  }
+  if (mine !== turn || text + list === told) return;
+  // What is being typed is not taken away.
+  if (at("lists").contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  told = text + list;
+  found = JSON.parse(text);
+  draw();
+}
+
+const showProject = attempt(async () => {
+  turn += 1;
+  const mine = turn;
+  found = null;
+  told = "";
+  edited = null;
+  for (const id of ["smart", "breakpoints-box", "java"]) at(id).hidden = true;
+  at("lists").replaceChildren();
+  say("tomcat", "");
+  say("status", "");
+  const now = await project();
+  if (mine !== turn) return;
+  if (!now) return say("status", "Choose a project first.");
+  say("status", "Looking at the project…");
+  try {
+    await refresh();
+  } finally {
+    if (mine === turn) void listReleases();
+  }
+});
+
+async function listReleases() {
+  if (at("release").options.length) return;
+  at("download").disabled = true;
+  try {
+    const releases = (await task("releases")).split("\n").filter(Boolean).map((line) => line.split("\t"));
+    at("release").replaceChildren(...releases.map(([number, version]) => make("option", { value: number }, `${number} (${version})`)));
+    if (found?.wanted) at("release").value = String(found.wanted);
+    at("download").disabled = false;
+    say("download-status", "");
+  } catch (problem) {
+    say("download-status", `The versions could not be listed. ${problem.message}`, true);
+  }
+}
+
+/** It is large, so it is downloaded in a tab, where the user sees how far it is. */
+const download = attempt(async () => {
+  const mine = turn;
+  const before = jdks.length;
+  at("download").disabled = true;
+  try {
+    await open("download", at("release").value);
+    say("download-status", "The tab shows how far it is.");
+    for (let time = 0; time < 300 && mine === turn && jdks.length === before; time += 1) {
+      await wait(3000);
+      if (mine === turn) await refresh().catch(() => {});
+    }
+  } finally {
+    at("download").disabled = false;
+    say("download-status", "");
+  }
+});
+
+const remove = attempt(async (version, home) => {
+  await task("remove", `${home}\n`);
+  await refresh();
+  say("download-status", `Java ${version} is removed.`);
+});
+
+at("jdk").onchange = () => choose({ jdk: at("jdk").value || null });
+at("download").onclick = () => void download();
+// The page is not told when it is shown again, or when a file was changed.
+let last = 0;
+document.documentElement.addEventListener("mouseenter", () => {
+  if (!found || Date.now() - last < 3000) return;
+  last = Date.now();
+  void attempt(refresh)();
+});
+onProject(() => void showProject());
+await showProject();
