@@ -35,7 +35,8 @@ All others are listed below it. Each runs in a tab, where you stop it with `Ctrl
 
 Right-click a `.java` file, or its tab, for **Run this file**: its `main`, its tests, or an application that uses it.
 
-**Click a configuration** to change its Spring profiles, VM options, arguments and Maven profiles. That is kept outside
+**Click a configuration** to change its Spring profiles, VM options, arguments and Maven profiles. An empty field means
+what IntelliJ IDEA has. That is kept outside
 of the project, and IntelliJ IDEA is not changed. A profile is never chosen for you: without one from IntelliJ IDEA or
 from you, the application starts with its default.
 
@@ -78,8 +79,8 @@ here.
   are checked when they are saved. Only the syntax is looked at, not types and names.
 - **Libraries:** `Cmd`+click a class, a method or a field. When it is not in the project, its code is opened in a tab
   that cannot be edited: from the `-sources.jar` in `~/.m2`, from the JDK, or else decompiled. You can go on from there.
-  After a `pom.xml` was changed, the first time takes longer: Maven is asked which libraries there are, and compiles the
-  modules if it has to.
+  Maven is asked which libraries there are, and it can run code of the project. So that happens only after you started
+  the project here once, or clicked *Allow* in the tab. After a `pom.xml` was changed, the first time takes longer.
 
 ## What it does on your Mac
 

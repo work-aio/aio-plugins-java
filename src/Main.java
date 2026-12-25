@@ -61,6 +61,7 @@ public final class Main {
     }
 
     private static void choose(Settings settings, Map<String, Object> chosen) throws IOException {
+        if (Boolean.TRUE.equals(chosen.get("trusted"))) settings.set("trusted", "yes");
         if (chosen.containsKey("jdk")) settings.set("jdk", (String) chosen.get("jdk"));
         if (chosen.get("config") instanceof String id) {
             for (String field : FIELDS) if (chosen.containsKey(field)) settings.set(field + "." + id, (String) chosen.get(field));
@@ -101,6 +102,7 @@ public final class Main {
         found.put("smart", smart == null ? null : smart.id());
         found.put("reason", configs.reason(smart));
         found.put("wanted", wanted);
+        found.put("trusted", configs.project.modules.isEmpty() || settings.get("trusted") != null);
         found.put("chosen", settings.get("jdk"));
         found.put("jdk", jdk == null ? null : Map.of("version", jdk.version(), "home", jdk.home()));
         found.put("breakpoints", new Debugger(configs.project, settings).breakpoints().keySet());

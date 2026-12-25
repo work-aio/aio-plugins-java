@@ -16,7 +16,7 @@ fail() {
 jdks() {
   local folder home source version vendor real seen=$'\n'
   for folder in "$downloads"/* "$HOME"/Library/Java/JavaVirtualMachines/* /Library/Java/JavaVirtualMachines/* \
-    "$HOME"/.sdkman/candidates/java/* "$HOME"/.jdks/* "$HOME"/.gradle/jdks/* \
+    "$HOME"/.sdkman/candidates/java/* "$HOME"/.jdks/* "$HOME"/.gradle/jdks/* "$HOME"/.gradle/jdks/*/* \
     /opt/homebrew/opt/openjdk* /usr/local/opt/openjdk*; do
     home="$folder"
     [ -d "$folder/Contents/Home" ] && home="$folder/Contents/Home"

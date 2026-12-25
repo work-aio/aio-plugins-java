@@ -26,8 +26,10 @@ final class Project {
         Path path;
         String name;
         Element pom;
-        /** The one that has it in its list of modules, or that it names as its parent. */
+        /** The one that has it in its list of modules. */
         Module above;
+        /** The one that it names as its parent, if that is in the repository: properties and plugins come from there. */
+        Module parent;
         final Map<String, String> properties = new HashMap<>();
         final Set<String> dependencies = new LinkedHashSet<>();
 
@@ -39,7 +41,7 @@ final class Project {
         }
 
         String property(String name) {
-            for (Module module = this; module != null; module = module.above) {
+            for (Module module = this; module != null; module = module.parent) {
                 String value = module.properties.get(name);
                 if (value != null) return value;
             }
@@ -57,15 +59,8 @@ final class Project {
             return text.contains("${") ? "" : text;
         }
 
-        boolean uses(String group) {
-            for (Module module = this; module != null; module = module.above) {
-                if (module.dependencies.stream().anyMatch(name -> name.startsWith(group + ":"))) return true;
-            }
-            return false;
-        }
-
         boolean hasPlugin(String name) {
-            for (Module module = this; module != null; module = module.above) {
+            for (Module module = this; module != null; module = module.parent) {
                 for (Element plugin : Xml.children(Xml.child(module.pom, "build", "plugins"), "plugin")) {
                     if (Xml.text(plugin, "artifactId").equals(name)) return true;
                 }
@@ -84,7 +79,7 @@ final class Project {
                 String value = property(name);
                 if (value != null && Jdk.major(fill(value)) > 0) return Jdk.major(fill(value));
             }
-            for (Module module = this; module != null; module = module.above) {
+            for (Module module = this; module != null; module = module.parent) {
                 for (Element plugin : Xml.all(module.pom, "plugin")) {
                     if (!Xml.text(plugin, "artifactId").equals("maven-compiler-plugin")) continue;
                     for (String name : List.of("release", "source")) {
@@ -148,7 +143,7 @@ final class Project {
         modules.add(module);
     }
 
-    /** Finds the modules that name this one as theirs, or else its parent. */
+    /** Finds the modules that this one lists, and its parent. */
     private void link(Module module) {
         List<Element> lists = new ArrayList<>(Xml.children(module.pom, "modules"));
         for (Element profile : Xml.children(Xml.child(module.pom, "profiles"), "profile")) lists.addAll(Xml.children(profile, "modules"));
@@ -158,6 +153,16 @@ final class Project {
                 if (below != null && below != module && below.above == null && module.root() != below) below.above = module;
             }
         }
+        Element named = Xml.child(module.pom, "parent");
+        if (named == null) return;
+        String name = Xml.text(named, "artifactId");
+        Element place = Xml.child(named, "relativePath");
+        String path = place == null ? ".." : place.getTextContent().trim().replaceFirst("/?pom\\.xml$", "");
+        // An empty path means that it is not in the repository.
+        Module parent = place != null && place.getTextContent().isBlank() ? null : at(module.path.resolve(path).normalize());
+        if (parent == null || !parent.name.equals(name)) parent = modules.stream().filter(other -> other.name.equals(name)).findFirst().orElse(null);
+        for (Module next = parent; next != null; next = next.parent) if (next == module) return;
+        module.parent = parent;
     }
 
     private Module at(Path folder) {

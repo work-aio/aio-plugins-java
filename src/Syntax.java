@@ -26,6 +26,15 @@ import javax.tools.ToolProvider;
 final class Syntax {
     private Syntax() {}
 
+    /** Old code is not always in UTF-8. Only letters in comments and texts look different then. */
+    static String read(Path file) throws IOException {
+        try {
+            return Files.readString(file);
+        } catch (java.nio.charset.CharacterCodingException other) {
+            return Files.readString(file, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+    }
+
     static JavaFileObject inMemory(URI place, String text) {
         return new SimpleJavaFileObject(place, JavaFileObject.Kind.SOURCE) {
             @Override
@@ -50,7 +59,7 @@ final class Syntax {
         DiagnosticCollector<JavaFileObject> problems = new DiagnosticCollector<>();
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         try (var files = compiler.getStandardFileManager(problems, Locale.ENGLISH, null)) {
-            var task = (JavacTask) compiler.getTask(null, files, problems, options, null, List.of(inMemory(file.toUri(), Files.readString(file))));
+            var task = (JavacTask) compiler.getTask(null, files, problems, options, null, List.of(inMemory(file.toUri(), read(file))));
             task.parse();
         }
         for (Diagnostic<? extends JavaFileObject> problem : problems.getDiagnostics()) {
@@ -69,7 +78,7 @@ final class Syntax {
         String[] found = {null};
         long[] best = {Long.MAX_VALUE};
         try (var files = compiler.getStandardFileManager(null, null, null)) {
-            var task = (JavacTask) compiler.getTask(null, files, problem -> {}, List.of("-proc:none"), null, List.of(inMemory(file.toUri(), Files.readString(file))));
+            var task = (JavacTask) compiler.getTask(null, files, problem -> {}, List.of("-proc:none"), null, List.of(inMemory(file.toUri(), read(file))));
             CompilationUnitTree unit = task.parse().iterator().next();
             var positions = Trees.instance(task).getSourcePositions();
             String prefix = unit.getPackageName() == null ? "" : unit.getPackageName() + ".";
@@ -94,7 +103,12 @@ final class Syntax {
                 @Override
                 public Void visitClass(ClassTree tree, String outer) {
                     // One without a name is numbered by the compiler, which cannot be known here.
-                    if (tree.getSimpleName().isEmpty()) return null;
+                    if (tree.getSimpleName().isEmpty()) {
+                        long from = unit.getLineMap().getLineNumber(Math.max(0, positions.getStartPosition(unit, tree)));
+                        long to = unit.getLineMap().getLineNumber(Math.max(0, positions.getEndPosition(unit, tree)));
+                        if (from < line && line < to) throw new Problem("Line " + line + " is in a class without a name, for which jdb cannot be given a breakpoint.");
+                        return null;
+                    }
                     return super.visitClass(tree, outer.isEmpty() ? prefix + tree.getSimpleName() : outer + "$" + tree.getSimpleName());
                 }
             }.scan(unit, "");

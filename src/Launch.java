@@ -33,6 +33,7 @@ final class Launch {
     /** `nonce` is what the debugger is told to wait for, or null to run without one. */
     String of(Config config, String nonce) throws IOException {
         if (config.isApplication() && configs.get(config.id()) != null) settings.set("last", config.id());
+        settings.set("trusted", "yes");
         config.profiles = effective(settings, config, "profiles", config.profiles);
         config.vm = effective(settings, config, "vm", config.vm);
         config.arguments = effective(settings, config, "arguments", config.arguments);
@@ -82,8 +83,10 @@ final class Launch {
             }
             case MAVEN -> {
                 if (nonce != null) throw new Problem("A goal of Maven cannot be debugged here.");
-                line("cd", fill(config, Project.first(config.folder, project.top.toString())));
+                line("cd", folderOf(config));
                 List<String> command = new ArrayList<>(launcher(null));
+                if (!config.mavenProfiles.isBlank()) command.add("--activate-profiles=" + config.mavenProfiles);
+                command.addAll(arguments);
                 command.addAll(config.goals);
                 exec(command);
             }
@@ -126,7 +129,7 @@ final class Launch {
             }
             // Not an argument: it can be too long for that, and Java 8 reads no files with arguments.
             script.append("export CLASSPATH=").append(quote(config.module.path.resolve("target/classes").toString())).append(':').append(classpath).append('\n');
-            line("cd", fill(config, Project.first(config.folder, project.top.toString())));
+            line("cd", folderOf(config));
         }
         List<String> command = new ArrayList<>(List.of(jdk.home() + "/bin/java"));
         if (nonce != null) command.add(agent);
@@ -231,8 +234,12 @@ final class Launch {
     /** What IntelliJ writes for folders. */
     private String fill(Config config, String text) {
         String module = config.module == null ? project.top.toString() : config.module.path.toString();
-        return text.replace("file://", "").replace("$PROJECT_DIR$", project.top.toString()).replace("$USER_HOME$", System.getProperty("user.home"))
+        return text.replace("$PROJECT_DIR$", project.top.toString()).replace("$USER_HOME$", System.getProperty("user.home"))
             .replace("$MODULE_WORKING_DIR$", module).replace("%MODULE_WORKING_DIR%", module).replace("$MODULE_DIR$", module);
+    }
+
+    private String folderOf(Config config) {
+        return fill(config, Project.first(config.folder, project.top.toString()).replaceFirst("^file://", ""));
     }
 
     /** Tells attach that the debugger may come. */

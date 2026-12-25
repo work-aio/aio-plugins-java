@@ -15,6 +15,8 @@ let turn = 0;
 let saving = Promise.resolve();
 /** The configuration whose fields are shown. */
 let edited = null;
+/** Counts the downloads that were started. */
+let downloads = 0;
 
 function make(tag, properties = {}, ...children) {
   const element = Object.assign(document.createElement(tag), properties);
@@ -83,13 +85,15 @@ const start = attempt(async (id, isDebug) => {
 function choose(change) {
   const mine = turn;
   told = "";
-  saving = saving.catch(() => {}).then(() => {
+  const saved = saving.then(() => {
     // The app would save it for the project that is on screen now.
     if (mine !== turn) throw new Error("The project was changed meanwhile.");
     return task("choose", JSON.stringify(change));
   });
+  // It is told once that it did not work. After that the buttons are of use again.
+  saving = saved.catch(() => {});
   void attempt(async () => {
-    await saving;
+    await saved;
     await refresh();
   })();
 }
@@ -99,7 +103,8 @@ function choose(change) {
 function field(config, name, label, { placeholder = "", choices = [] } = {}) {
   const id = `field-${name}`;
   const input = make("input", { id, type: "text", value: config.own[name] ?? "", placeholder, spellcheck: false, autocomplete: "off" });
-  input.onchange = () => choose({ config: config.id, [name]: input.value.trim() });
+  // An empty field means what was there before, as its hint says.
+  input.onchange = () => choose({ config: config.id, [name]: input.value.trim() || null });
   const parts = [make("label", { htmlFor: id }, label), input];
   if (choices.length) {
     input.setAttribute("list", `${id}-choices`);
@@ -196,7 +201,8 @@ function drawJava() {
 }
 
 function draw() {
-  const { configs, smart, reason, breakpoints, tomcats } = found;
+  const { configs, smart, reason, breakpoints, tomcats, trusted } = found;
+  at("allow").hidden = trusted;
   const best = configs.find(({ id }) => id === smart);
   say("status", configs.length ? "" : "Nothing was found that can be started: no main, no Quarkus and no .war.");
   at("smart").hidden = !best;
@@ -235,7 +241,7 @@ function draw() {
 /** Reads the project again. Nothing is drawn when nothing is different. */
 async function refresh() {
   const mine = turn;
-  await saving.catch(() => {});
+  await saving;
   const list = await task("jdks");
   if (mine !== turn) return;
   jdks = list
@@ -265,7 +271,7 @@ const showProject = attempt(async () => {
   found = null;
   told = "";
   edited = null;
-  for (const id of ["smart", "breakpoints-box", "java"]) at(id).hidden = true;
+  for (const id of ["smart", "allow", "breakpoints-box", "java"]) at(id).hidden = true;
   at("lists").replaceChildren();
   say("tomcat", "");
   say("status", "");
@@ -298,18 +304,16 @@ async function listReleases() {
 const download = attempt(async () => {
   const mine = turn;
   const before = jdks.length;
-  at("download").disabled = true;
-  try {
-    await open("download", at("release").value);
-    say("download-status", "The tab shows how far it is.");
-    for (let time = 0; time < 300 && mine === turn && jdks.length === before; time += 1) {
-      await wait(3000);
-      if (mine === turn) await refresh().catch(() => {});
-    }
-  } finally {
-    at("download").disabled = false;
-    say("download-status", "");
+  downloads += 1;
+  const own = downloads;
+  await open("download", at("release").value);
+  // Nobody tells when it has ended or failed, so the button stays of use, and the list is looked at for a while.
+  say("download-status", "The tab shows how far it is.");
+  for (let time = 0; time < 200 && mine === turn && own === downloads && jdks.length === before; time += 1) {
+    await wait(3000);
+    if (mine === turn && own === downloads) await refresh().catch(() => {});
   }
+  if (mine === turn && own === downloads) say("download-status", "");
 });
 
 const remove = attempt(async (version, home) => {
@@ -318,6 +322,7 @@ const remove = attempt(async (version, home) => {
   say("download-status", `Java ${version} is removed.`);
 });
 
+at("allow-yes").onclick = () => choose({ trusted: true });
 at("jdk").onchange = () => choose({ jdk: at("jdk").value || null });
 at("download").onclick = () => void download();
 // The page is not told when it is shown again, or when a file was changed.

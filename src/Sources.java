@@ -74,24 +74,30 @@ final class Sources {
         String qualifier = (String) asked.get("qualifier");
         Origin origin = originOf(asked);
 
-        Target target = find(origin, libraries(origin.module, false), name, line, qualifier);
-        if (target == null && !isFresh(origin.module)) target = find(origin, libraries(origin.module, true), name, line, qualifier);
-        if (target == null) {
+        Target target = null;
+        String container = null;
+        // Maven is only asked when what is known already does not lead anywhere.
+        for (boolean ask : isFresh(origin.module) ? new boolean[] {false} : new boolean[] {false, true}) {
+            List<String> libraries = libraries(origin.module, ask);
+            target = find(origin, libraries, name, line, qualifier);
+            if (target == null) continue;
+            String file = target.outer.replace('.', '/') + ".java";
+            for (Path sources : project.sources(true)) if (Files.exists(sources.resolve(file))) return;
+            // A class that is imported has a name also when nobody knows where it is.
+            container = target.module.isEmpty() ? jarWith(target.outer, libraries) : JDK;
+            if (container != null) break;
+        }
+        if (container == null) {
             if (failure != null) throw new Problem("The libraries of this project could not be read. " + failure);
             return;
         }
-        String file = target.outer.replace('.', '/') + ".java";
-        for (Path sources : project.sources(true)) if (Files.exists(sources.resolve(file))) return;
-
-        String container = target.module.isEmpty() ? jarWith(target.outer, libraries(origin.module, false)) : JDK;
-        if (container == null) return;
         String text = textOf(container, target.outer, origin.module);
         Map<String, Object> key = new LinkedHashMap<>();
         key.put("module", origin.module == null ? null : origin.module.folder);
         key.put("container", container);
         key.put("type", target.outer);
         Map<String, Object> answer = new LinkedHashMap<>();
-        answer.put("title", (container.equals(JDK) ? target.module : Path.of(container).getFileName()) + "/" + file);
+        answer.put("title", (container.equals(JDK) ? target.module : Path.of(container).getFileName()) + "/" + target.outer.replace('.', '/') + ".java");
         answer.put("key", Json.write(key));
         answer.put("line", lineOf(text, target));
         answer.put("text", text);
@@ -109,7 +115,7 @@ final class Sources {
             return new Origin(module, container, outer, textOf(container, outer, module), URI.create("string:///" + outer.replace('.', '/') + ".java"));
         }
         Path file = project.top.resolve((String) asked.get("path")).normalize();
-        String text = asked.get("text") instanceof String shown ? shown : Files.readString(file);
+        String text = asked.get("text") instanceof String shown ? shown : Syntax.read(file);
         return new Origin(project.of(file), null, null, text, file.toUri());
     }
 
@@ -355,7 +361,10 @@ final class Sources {
             }
             Process process = new ProcessBuilder(System.getenv("AIO_HOME") + "/bin/java", "-jar", decompiler().toString(), "--log-level=error", in.toString(), out.toString())
                 .redirectErrorStream(true).redirectOutput(work.resolve("log").toFile()).start();
-            if (!process.waitFor(PATIENCE, TimeUnit.SECONDS)) process.destroyForcibly();
+            if (!process.waitFor(PATIENCE, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new Problem(outer + " took too long to decompile.");
+            }
             try (Stream<Path> files = Files.walk(out)) {
                 Path made = files.filter(path -> path.toString().endsWith(".java")).findFirst().orElseThrow(() -> new Problem(outer + " could not be decompiled."));
                 String text = "// Decompiled from " + Path.of(jar).getFileName() + ", which comes without its code. Names and lines can differ.\n" + Files.readString(made);
@@ -435,6 +444,11 @@ final class Sources {
     }
 
     private void askMaven(Project.Module module) throws IOException, InterruptedException {
+        if (settings.get("trusted") == null) {
+            // Looking at a name must not run the code of a project that was only opened to read it.
+            failure = "Maven has to be asked, which can run code of the project. Start the project once, or click \"Allow\" in the Java tab.";
+            return;
+        }
         Path out = Files.createTempFile("aio-java", null);
         Path log = Files.createTempFile("aio-java", null);
         try {

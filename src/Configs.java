@@ -13,7 +13,10 @@ import org.w3c.dom.Element;
 
 /** All ways to start something in a project: those of IntelliJ IDEA, and those that the code itself tells. */
 final class Configs {
-    private static final Pattern COMMENTS = Pattern.compile("/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
+    /** Texts too: a pattern such as "/**" in one is not the start of a comment. */
+    private static final Pattern NO_CODE = Pattern.compile(
+        "\"\"\".*?\"\"\"|\"[^\"\\\\\\n]*+(?:\\\\.[^\"\\\\\\n]*+)*+\"|'(?:\\\\.[^']*+|[^'\\\\])'|/\\*.*?\\*/|//[^\\n]*", Pattern.DOTALL);
+    private static final Pattern TEST = Pattern.compile("@\\w*Test\\b");
     private static final Pattern MAIN = Pattern.compile("\\bstatic\\s+(?:final\\s+)?void\\s+main\\s*\\(");
     private static final Pattern PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
     private static final Pattern SPRING = Pattern.compile("@SpringBootApplication\\b|\\bSpringApplication\\b");
@@ -73,15 +76,10 @@ final class Configs {
 
     /** What the `main` of a file starts, or null when it has none. */
     private Config ofFile(Project.Module module, Path file) throws IOException {
-        String text;
-        try {
-            text = Files.readString(file);
-        } catch (java.nio.charset.CharacterCodingException other) {
-            text = Files.readString(file, java.nio.charset.StandardCharsets.ISO_8859_1);
-        }
+        String text = Syntax.read(file);
         // Most files have none, and this is much faster than the pattern.
         if (!text.contains(" main")) return null;
-        text = COMMENTS.matcher(text).replaceAll(" ");
+        text = NO_CODE.matcher(text).replaceAll(" ");
         if (!MAIN.matcher(text).find()) return null;
         String name = file.getFileName().toString().replaceFirst("\\.java$", "");
         Config.Type type = module != null && SPRING.matcher(text).find() ? Config.Type.SPRING : Config.Type.JAVA;
@@ -118,12 +116,23 @@ final class Configs {
         }
         for (Element component : Xml.all(Xml.read(workspace.toFile()), "component")) {
             if (!component.getAttribute("name").equals("RunManager")) continue;
-            // Such as "Spring Boot.StadiumApplication".
+            // Such as "Spring Boot.ShopApplication".
             String chosen = component.getAttribute("selected");
             for (Config config : all) {
-                if (chosen.endsWith("." + config.name) && (selected == null || config.isApplication())) selected = config;
+                // A test or a goal is never started by a button that promises the application.
+                if (config.isApplication() && chosen.endsWith("." + config.name) && chosen.startsWith(kindOf(config))) selected = config;
             }
         }
+    }
+
+    /** What IntelliJ calls it. */
+    private static String kindOf(Config config) {
+        return switch (config.type) {
+            case SPRING -> "Spring Boot.";
+            case TOMCAT -> "Tomcat Server.";
+            case QUARKUS -> "Quarkus";
+            default -> "Application.";
+        };
     }
 
     private Config ofIntelliJ(Element element) {
@@ -161,6 +170,12 @@ final class Configs {
                     if (option.getAttribute("name").equals("goals")) {
                         for (Element goal : Xml.children(Xml.child(option, "list"), "option")) config.goals.add(goal.getAttribute("value"));
                     } else if (option.getAttribute("name").equals("workingDirPath")) config.folder = option.getAttribute("value");
+                    else if (option.getAttribute("name").equals("cmdOptions")) config.arguments = option.getAttribute("value");
+                    else if (option.getAttribute("name").equals("profilesMap")) {
+                        List<String> profiles = new ArrayList<>();
+                        for (Element entry : Xml.all(option, "entry")) profiles.add((entry.getAttribute("value").equals("false") ? "!" : "") + entry.getAttribute("key"));
+                        config.mavenProfiles = String.join(",", profiles);
+                    }
                 }
                 return config.goals.isEmpty() ? null : config;
             }
@@ -252,11 +267,12 @@ final class Configs {
     /** What fits best for a file: its own `main`, its tests, or an application that uses it. */
     Config smart(Path file) throws IOException {
         Project.Module module = project.of(file);
-        String text = Files.readString(file);
+        String text = Syntax.read(file);
         String className = className(file, text);
         // The whole file is meant, not one test in it.
         for (Config config : all) if (config.mainClass.equals(className) && config.module == module && config.method.isEmpty()) return config;
         if (module != null && file.startsWith(module.path.resolve("src/test/java"))) {
+            if (ofFile(module, file) != null && !TEST.matcher(text).find()) throw new Problem("A main among the tests cannot be started here.");
             Config test = make(Config.Type.JUNIT, module, className, file.getFileName().toString().replaceFirst("\\.java$", ""));
             return test;
         }
