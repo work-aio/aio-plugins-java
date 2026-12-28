@@ -44,6 +44,7 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeKind;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
+import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 
 /** Finds the code of a library or of the JDK that a name leads to. */
@@ -62,15 +63,17 @@ final class Sources {
 
     private final Project project;
     private final Settings settings;
+    private final Compiler compiler;
     /** Why the libraries are not known, if so. */
     private String failure;
     /** What Maven is asked for: "test" is all, and "compile" what code has that is not for tests. */
     private String scope = "test";
     private boolean online = true;
 
-    Sources(Project project, Settings settings) {
+    Sources(Project project, Settings settings, Compiler compiler) {
         this.project = project;
         this.settings = settings;
+        this.compiler = compiler;
     }
 
     /** Where a name leads: a class by its file, and maybe something in it. */
@@ -79,29 +82,26 @@ final class Sources {
     /** The code that a name is in. `container` is a .jar, "jdk", or null for a file of the project. */
     private record Origin(Project.Module module, String container, String outer, String text, URI file) {}
 
-    void answer(String question) throws IOException, InterruptedException {
-        Map<String, Object> asked = Json.readObject(question);
+    /** Null when the project has it itself, or nobody knows it. */
+    Map<String, Object> answer(Map<String, Object> asked, Syntax.Lookup lookup) throws IOException, InterruptedException {
         String name = (String) asked.get("name");
         int line = ((Number) asked.get("line")).intValue();
         String qualifier = (String) asked.get("qualifier");
         Origin origin = originOf(asked);
 
-        Target target = null;
+        Syntax.Libraries known = lookup.of(origin.module, true);
+        Target target = find(origin, known.paths(), name, line, qualifier);
         String container = null;
-        // Maven is only asked when what is known already does not lead anywhere.
-        for (boolean ask : isFresh(origin.module) ? new boolean[] {false} : new boolean[] {false, true}) {
-            List<String> libraries = libraries(origin.module, ask);
-            target = find(origin, libraries, name, line, qualifier);
-            if (target == null) continue;
+        if (target != null) {
             String file = target.outer.replace('.', '/') + ".java";
-            for (Path sources : project.sources(true)) if (Files.exists(sources.resolve(file))) return;
+            for (Path sources : project.sources(true)) if (Files.exists(sources.resolve(file))) return null;
             // A class that is imported has a name also when nobody knows where it is.
-            container = target.module.isEmpty() ? jarWith(target.outer, libraries) : JDK;
-            if (container != null) break;
+            container = target.module.isEmpty() ? jarWith(target.outer, known.paths()) : JDK;
         }
         if (container == null) {
-            if (failure != null) throw new Problem("The libraries of this project could not be read. " + failure);
-            return;
+            if (known.isAsking()) throw new Problem("Maven is still being asked for the libraries of this project. Try it again in a moment.");
+            if (known.problem() != null) throw new Problem("The libraries of this project could not be read. " + known.problem());
+            return null;
         }
         String text = textOf(container, target.outer, origin.module);
         Map<String, Object> key = new LinkedHashMap<>();
@@ -113,7 +113,7 @@ final class Sources {
         answer.put("key", Json.write(key));
         answer.put("line", lineOf(text, target));
         answer.put("text", text);
-        System.out.println(Json.write(answer));
+        return answer;
     }
 
     private Origin originOf(Map<String, Object> asked) throws IOException, InterruptedException {
@@ -123,7 +123,7 @@ final class Sources {
             String container = (String) place.get("container");
             String outer = (String) place.get("type");
             // It comes back from a window that may show what others wrote.
-            if (!container.equals(JDK) && !libraries(module, false).contains(container)) throw new Problem("This library is not used any more.");
+            if (!container.equals(JDK) && !libraries(module, true).contains(container)) throw new Problem("This library is not used any more.");
             return new Origin(module, container, outer, textOf(container, outer, module), URI.create("string:///" + outer.replace('.', '/') + ".java"));
         }
         Path file = project.top.resolve((String) asked.get("path")).normalize();
@@ -134,37 +134,36 @@ final class Sources {
     // ---------- what the name means ----------
 
     private Target find(Origin origin, List<String> libraries, String name, int line, String qualifier) throws IOException {
-        List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none", "-Xmaxerrs", "1"));
-        options.addAll(List.of("-classpath", String.join(File.pathSeparator, libraries)));
-        String sources = String.join(File.pathSeparator, project.sources(true).stream().map(Path::toString).toList());
-        if (!sources.isEmpty()) options.addAll(List.of("-sourcepath", sources));
-        Path patch = null;
-        JavaFileObject unit = Syntax.inMemory(origin.file, origin.text);
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        try (var files = compiler.getStandardFileManager(null, null, null)) {
-            if (JDK.equals(origin.container)) {
-                // A class of java.base cannot be in another module, so it takes the place of the one there.
-                patch = Files.createTempDirectory("aio-java");
-                Path file = patch.resolve(origin.outer.replace('.', '/') + ".java");
-                Files.createDirectories(file.getParent());
-                Files.writeString(file, origin.text);
-                String module = moduleOf(origin.outer);
-                options.add("--patch-module");
-                options.add(module + "=" + patch);
-                unit = files.getJavaFileObjects(file).iterator().next();
-            }
-            var task = (JavacTask) compiler.getTask(null, files, problem -> {}, options, null, List.of(unit));
-            CompilationUnitTree tree = task.parse().iterator().next();
-            try {
-                task.analyze();
-            } catch (RuntimeException | Error tooBroken) {
-                // What was understood before that can be enough.
-            }
-            Element element = elementAt(tree, Trees.instance(task), name, line, qualifier);
-            return element == null ? null : targetOf(element, task);
-        } finally {
-            if (patch != null) delete(patch);
+        List<String> options = new ArrayList<>(List.of("-implicit:none", "-Xmaxerrs", "1"));
+        if (!JDK.equals(origin.container)) {
+            var unit = Compiler.inMemory(origin.file, origin.text);
+            return targetIn(compiler.task(libraries, project.sources(true), options, null, problem -> {}, List.of(unit)), name, line, qualifier);
         }
+        // A class of java.base cannot be in another module, so it takes the place of the one there.
+        Path patch = Files.createTempDirectory("aio-java");
+        JavaCompiler alone = ToolProvider.getSystemJavaCompiler();
+        try (var files = alone.getStandardFileManager(null, null, null)) {
+            Path file = patch.resolve(origin.outer.replace('.', '/') + ".java");
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, origin.text);
+            options.addAll(List.of("-proc:none", "--patch-module", moduleOf(origin.outer) + "=" + patch));
+            return targetIn((JavacTask) alone.getTask(null, files, problem -> {}, options, null, files.getJavaFileObjects(file)), name, line, qualifier);
+        } finally {
+            delete(patch);
+        }
+    }
+
+    private static Target targetIn(JavacTask task, String name, int line, String qualifier) throws IOException {
+        CompilationUnitTree tree = task.parse().iterator().next();
+        try {
+            task.analyze();
+        } catch (OutOfMemoryError full) {
+            throw full;
+        } catch (RuntimeException | Error tooBroken) {
+            // What was understood before that can be enough.
+        }
+        Element element = elementAt(tree, Trees.instance(task), name, line, qualifier);
+        return element == null ? null : targetOf(element, task);
     }
 
     private static String moduleOf(String type) {
@@ -243,10 +242,9 @@ final class Sources {
     // ---------- where it is written ----------
 
     private static int lineOf(String text, Target target) {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         int[] best = {1, -1};
-        try (var files = compiler.getStandardFileManager(null, null, null)) {
-            var task = (JavacTask) compiler.getTask(null, files, problem -> {}, List.of("-proc:none"), null, List.of(Syntax.inMemory(URI.create("string:///A.java"), text)));
+        try {
+            JavacTask task = Compiler.parser(Compiler.inMemory(URI.create("string:///A.java"), text), List.of(), problem -> {});
             CompilationUnitTree unit = task.parse().iterator().next();
             var positions = Trees.instance(task).getSourcePositions();
             List<String> path = new ArrayList<>(List.of(target.outer.substring(target.outer.lastIndexOf('.') + 1)));
@@ -344,15 +342,12 @@ final class Sources {
         return null;
     }
 
-    private static String jarWith(String outer, List<String> libraries) throws IOException {
-        String entry = outer.replace('.', '/') + ".class";
-        for (String library : libraries) {
-            if (!library.endsWith(".jar") || !new File(library).isFile()) continue;
-            try (ZipFile zip = new ZipFile(library)) {
-                if (zip.getEntry(entry) != null) return library;
-            }
-        }
-        return null;
+    /** The compiler has them open already, and knows what is in them. */
+    private String jarWith(String outer, List<String> libraries) throws IOException {
+        JavaFileObject found = compiler.files(libraries).getJavaFileForInput(StandardLocation.CLASS_PATH, outer, JavaFileObject.Kind.CLASS);
+        String place = found == null ? "" : found.toUri().toString();
+        // Such as jar:file:///a/b.jar!/c/D.class.
+        return place.startsWith("jar:") ? Path.of(URI.create(place.substring(4, place.lastIndexOf("!/")))).toString() : null;
     }
 
     private String decompile(String jar, String outer) throws IOException, InterruptedException {
@@ -390,7 +385,7 @@ final class Sources {
     }
 
     /** The Lombok to check with: the one of the project only when that is newer, or when there is no connection. */
-    String lombokFor(String own) throws IOException, InterruptedException {
+    private String lombokFor(String own) throws IOException, InterruptedException {
         String version = Path.of(own).getFileName().toString().replaceAll("^lombok-|\\.jar$", "");
         if (Jdk.compare(version, LOMBOK_VERSION) >= 0) return own;
         try {
@@ -436,29 +431,33 @@ final class Sources {
         return Settings.hash(all.toString());
     }
 
-    private boolean isFresh(Project.Module module) throws IOException {
+    /** Whether Maven need not be asked. */
+    boolean isFresh(Project.Module module, boolean tests) throws IOException {
         if (module == null) return true;
+        scope = tests ? "test" : "compile";
         List<String> known = Files.exists(listOf(module)) ? Files.readAllLines(listOf(module)) : List.of();
         if (known.isEmpty() || !known.get(0).equals(sum())) return false;
         // They can be deleted from ~/.m2.
         return known.size() < 2 || Stream.of(known.get(1).split(File.pathSeparator)).allMatch(path -> !path.endsWith(".jar") || Files.exists(Path.of(path)));
     }
 
-    /** All that the code of a module can use. Maven is only asked, and downloads, when something is not known. */
-    List<String> librariesOf(Project.Module module, boolean tests) throws IOException, InterruptedException {
+    /** Asks Maven, which can take long and downloads what is missing. Returns why that failed, or null. */
+    String ask(Project.Module module, boolean tests) throws IOException, InterruptedException {
         scope = tests ? "test" : "compile";
         Path failed = settings.folder("classpath").resolve(listOf(module).getFileName() + ".failed");
         String before = "";
         if (Files.exists(failed) && Files.getLastModifiedTime(failed).toInstant().isAfter(Instant.now().minus(Duration.ofMinutes(PAUSE)))) before = Files.readString(failed);
         online = !before.startsWith(sum() + "\n");
-        List<String> found = libraries(module, !isFresh(module));
-        if (failure == null) return found;
-        if (!online) throw new Problem(before.substring(before.indexOf('\n') + 1));
+        askMaven(module);
+        if (failure == null) return null;
+        if (!online) return before.substring(before.indexOf('\n') + 1);
         Files.writeString(failed, sum() + "\n" + failure);
-        throw new Problem(failure);
+        return failure;
     }
 
-    private List<String> libraries(Project.Module module, boolean ask) throws IOException, InterruptedException {
+    /** All that the code of a module can use, as far as it is known. The Lombok to check with comes first. */
+    List<String> libraries(Project.Module module, boolean tests) throws IOException, InterruptedException {
+        scope = tests ? "test" : "compile";
         LinkedHashSet<String> found = new LinkedHashSet<>();
         List<Project.Module> modules = new ArrayList<>(project.modules);
         // Two applications can have a class of the same name: its own comes first, then those of modules that it needs.
@@ -477,12 +476,16 @@ final class Sources {
             }
             return List.copyOf(found);
         }
-        if (ask) askMaven(module);
         if (Files.exists(listOf(module))) {
             List<String> known = Files.readAllLines(listOf(module));
             if (known.size() > 1) for (String library : known.get(1).split(File.pathSeparator)) if (!library.isBlank()) found.add(library);
         }
-        return List.copyOf(found);
+        String lombok = Syntax.lombokOf(List.copyOf(found));
+        if (lombok == null) return List.copyOf(found);
+        // Its annotations have to be those that it knows, so it comes before the one of the project.
+        LinkedHashSet<String> all = new LinkedHashSet<>(List.of(lombokFor(lombok)));
+        all.addAll(found);
+        return List.copyOf(all);
     }
 
     private static List<String> with(String option, List<String> goals) {

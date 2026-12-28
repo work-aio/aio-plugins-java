@@ -79,22 +79,6 @@ allow() {
   (cd "$work/$1" && echo '{"trusted":true}' | /bin/bash "$java" choose)
 }
 
-# expect PROJECT CLASS TEXT...: each line that is found has to have the text at its place, and there are no others.
-expect() {
-  local file="$work/$1/app/src/main/java/sample/app/$2.java" name="$1 $2" out line ok=yes
-  shift 2
-  out="$(cd "${file%%/app/src/*}" && /bin/bash "$java" syntax "$file" 2> "$work/results/$name.log")" || ok=no
-  while IFS= read -r line; do
-    [ -n "$line$*" ] || continue
-    [ $# -gt 0 ] && [[ "$line" == "$file:$1"* ]] || ok=no
-    [ $# -eq 0 ] || shift
-  done <<< "$out"
-  [ $# -eq 0 ] || ok=no
-  if [ "$ok" = yes ]; then echo "ok      $name"; else
-    echo "FAILED  $name"; echo "$out"; grep -v '^WARNING' "$work/results/$name.log" | tail -5
-  fi > "$work/results/$name.txt"
-}
-
 # ok NAME COMMAND...
 ok() {
   local name="$1"
@@ -124,35 +108,18 @@ printf '#!/bin/bash\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$work/calls" "$(type 
 chmod +x "$work/mvn"
 printf 'maven\t%s\nprofiles\textra\n' "$work/mvn" > "$choice"
 
-# The first one asks Maven, and the others use what it said.
-{
-  expect main Good
-  expect main BadSyntax "4:16: error: " &
-  expect main BadJdk "3:17: error: cannot find symbol" &
-  expect main BadProject "3:19: error: cannot find symbol" &
-  expect main BadLibrary "3:33: error: package com.google.common.collect does not exist" &
-  expect main BadScope "3:17: error: package org.junit does not exist" &
-  expect main BadType "4:15: error: incompatible types" "5:5: error: cannot find symbol" &
-  wait
-} &
-expect locked BadJdk "1:1: info: Only the syntax was checked" &
-expect locked BadSyntax "4:16: error: " &
-expect offline Good &
-{
-  expect missing BadJdk "1:1: info: Only the syntax was checked"
-  cp "$work/online" "$work/online.before"
-  expect missing BadType "1:1: info: Only the syntax was checked"
-} &
-expect chosen Good &
-{
-  expect old Good
-  expect old BadType "4:15: error: incompatible types" "5:5: error: cannot find symbol"
-} &
+for group in main offline missing chosen old; do
+  {
+    python3 "$(dirname "$0")/ask.py" "$work" "$java" "$group" > "$work/results/$group.txt" 2> "$work/results/$group.python" || true
+    tail -1 "$work/results/$group.txt" | grep -q 'ends with the app' ||
+      { echo "FAILED  the service"; tail -5 "$work/results/$group.python"; grep -v '^WARNING' "$work/results/$group.log" | tail -20; } >> "$work/results/$group.txt"
+  } &
+done
 wait
 
 ok "chosen Maven" grep -qs -- '--activate-profiles=extra' "$work/calls"
 ok "downloaded" test -f "$work/repository/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar"
-ok "not online again" cmp -s "$work/online.before" "$work/online"
+ok "online only once" test "$(wc -l < "$work/online")" -eq 1
 ok "nothing compiled" nothing_compiled
 cat "$work"/results/*.txt
 ! grep -q '^FAILED' "$work"/results/*.txt

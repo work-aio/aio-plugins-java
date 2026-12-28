@@ -326,18 +326,7 @@ function draw() {
   drawLists();
   at("breakpoints-box").hidden = !breakpoints.length;
   at("breakpoints").replaceChildren(
-    ...breakpoints.map((place) =>
-      make(
-        "li",
-        {},
-        make(
-          "div",
-          { className: "row" },
-          make("span", { className: "text name", title: place }, place),
-          iconButton("remove", `Remove the breakpoint ${place}`, () => void attempt(async () => (await task("unbreak", place), await refresh()))()),
-        ),
-      ),
-    ),
+    ...breakpoints.map((place) => make("li", {}, make("div", { className: "row" }, make("span", { className: "text name", title: place }, place)))),
   );
   const needsTomcat = configs.some(({ type }) => type === "tomcat");
   if (needsTomcat && !tomcats.length) say("tomcat", "No Tomcat was found. Unpack one from https://tomcat.apache.org into your home folder, or add it to IntelliJ IDEA.", true);

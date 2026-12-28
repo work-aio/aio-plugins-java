@@ -23,18 +23,18 @@ public final class Main {
     }
 
     private static void run(String[] arguments) throws IOException, InterruptedException {
+        if (arguments[0].equals("serve")) {
+            new Service().run();
+            return;
+        }
         Path top = Path.of("").toRealPath();
         Project project = new Project(top);
         Settings settings = new Settings(top);
         switch (arguments[0]) {
-            case "find" -> System.out.println(Json.write(find(new Configs(project, settings))));
+            case "find" -> System.out.println(Json.write(find(new Configs(project, settings), Path.of(arguments[1]))));
             case "choose" -> choose(settings, Json.readObject(input()));
             case "plan" -> plan(new Configs(project, settings), arguments);
-            case "attach" -> new Debugger(project, settings).attach(arguments.length > 1 ? arguments[1] : "");
-            case "breakpoint" -> new Debugger(project, settings).toggle(Path.of(arguments[1]).toRealPath(), Integer.parseInt(arguments[2]));
-            case "unbreak" -> new Debugger(project, settings).remove(input().trim());
-            case "syntax" -> Syntax.check(project, settings, Path.of(arguments[1]).toRealPath());
-            case "source" -> new Sources(project, settings).answer(input());
+            case "attach" -> new Debugger(project, settings).attach(Path.of(arguments[1]), arguments.length > 2 ? arguments[2] : "");
             default -> throw new Problem("There is nothing called " + arguments[0] + ".");
         }
     }
@@ -69,7 +69,7 @@ public final class Main {
     }
 
     /** What the panel shows. The options and variables of IntelliJ stay here: there can be passwords in them. */
-    private static Map<String, Object> find(Configs configs) throws IOException {
+    private static Map<String, Object> find(Configs configs, Path breakpoints) throws IOException {
         Settings settings = configs.settings;
         Config smart = configs.smart();
         List<Object> list = new ArrayList<>();
@@ -105,7 +105,7 @@ public final class Main {
         found.put("trusted", configs.project.modules.isEmpty() || settings.get("trusted") != null);
         found.put("chosen", settings.get("jdk"));
         found.put("jdk", jdk == null ? null : Map.of("version", jdk.version(), "home", jdk.home()));
-        found.put("breakpoints", new Debugger(configs.project, settings).breakpoints().keySet());
+        found.put("breakpoints", Debugger.shown(breakpoints));
         boolean hasWar = configs.all.stream().anyMatch(config -> config.type == Config.Type.TOMCAT);
         found.put("tomcats", hasWar ? Tomcat.all(configs.project.top).stream().map(tomcat -> Map.of("version", tomcat.version(), "home", tomcat.home())).toList() : List.of());
         return found;

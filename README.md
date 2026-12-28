@@ -8,7 +8,7 @@ runs and debugs it, and manages the versions of Java on your Mac. In the editor 
 
 ## Install
 
-It needs Work-AiO 0.3.0 or later, and one JDK of version 17 or later for itself. When there is none, the tab can
+It needs a Work-AiO that is newer than 0.3.1, and one JDK of version 17 or later for itself. When there is none, the tab can
 download it.
 
 1. In Carson CLI click `⚙`.
@@ -61,8 +61,8 @@ passwords can be there.
 
 *Debug* opens two tabs: the program, which waits, and `jdb`, the debugger of Java, which connects to it.
 
-To set a breakpoint, select something in a line, right-click it, and choose **Set or remove a breakpoint**. The tab
-lists them all. They count from the next start of the debugger.
+Click left of the number of a line to set a breakpoint, or press `Cmd+F8`. The tab lists them all. They can also be set and
+removed while the debugger runs. In a line where there is nothing to stop at, the next one with code counts.
 
 | In `jdb` | |
 | --- | --- |
@@ -86,9 +86,10 @@ here.
 
 ## In the editor
 
-- **Errors:** right-click a file and choose *Check file*, or turn on checks for a project in `⚙`, so that files
-  are checked when they are saved. Wrong syntax, imports of classes that do not exist, and wrong names and types are
-  marked. Without a `pom.xml`, only the syntax is looked at.
+- **Errors** are marked about 0.3 seconds after you stop typing. Nothing has to be saved. Wrong syntax, imports of classes
+  that do not exist, and wrong names and types are marked. Without a `pom.xml`, only the syntax is looked at.
+- **Suggestions** come while you type, and after a dot: variables, fields and methods, also those that Lombok makes, classes of
+  the project, of its libraries and of the JDK, with their import, keywords, and templates such as `sout`, `psvm`, `fori`, `iter`, `ifn` and `trycatch`.
 - **Libraries:** `Cmd`+click a class, a method or a field. When it is not in the project, its code is opened in a tab
   that cannot be edited: from the `-sources.jar` in `~/.m2`, from the JDK, or else decompiled. You can go on from there.
 
@@ -101,8 +102,12 @@ After a `pom.xml` was changed, the first time takes longer.
 When a project uses Lombok, a check takes version 1.18.46 in place of an older one, so that it works with Java 17 to 25.
 The project itself and how it is built stay the same.
 
-A check uses what was compiled last. When you change a class, others that do not fit any more are only marked after the
-project was compiled again.
+Errors are found with what was compiled last, and with the files that were changed since. When these are more than 300, only the
+syntax is checked until you compile the project.
+
+All of this is done by one Java program for all projects. It starts with the first `.java` file that you open, and ends when it was not used
+for 2 minutes. Its heap has a limit of 256 MB, and it takes about 300 MB in all while you type. Only the libraries of the last two modules are open in it. The names
+of all classes are not kept in memory, but in files.
 
 ## What it does on your Mac
 
@@ -111,7 +116,7 @@ project was compiled again.
 - It connects to `corretto.github.io` and `corretto.aws` for versions of Java, and once each to `repo.maven.apache.org`
   for [Vineflower](https://vineflower.org), which decompiles, and [Lombok](https://projectlombok.org), for checks. Their
   checksums are part of this plugin.
-- It saves downloads and choices in `~/Library/Application Support/aio-java`. That is not encrypted, so do not write
+- It saves downloads, choices and the names of classes in `~/Library/Application Support/aio-java`. That is not encrypted, so do not write
   passwords into the options. The folder stays when you remove the plugin.
 - A Tomcat that it uses stays as it is: ports and the application are in a folder of their own.
 

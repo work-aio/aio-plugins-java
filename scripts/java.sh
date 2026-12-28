@@ -19,5 +19,9 @@ if [ ! -d "$classes" ]; then
   ln -sn "$work" "$classes" 2> /dev/null || rm -r "$work"
 fi
 export AIO_JDKS AIO_DATA="$data" AIO_HOME="$home" AIO_PLUGIN="$plugin"
-exec "$home/bin/java" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
+# The service stays, so it has a limit, and gives back what it does not need.
+limits=""
+[ "$1" = serve ] && limits="-Xms32m -Xmx256m -XX:SoftRefLRUPolicyMSPerMB=5 -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=15 -XX:-ShrinkHeapInSteps"
+# shellcheck disable=SC2086
+exec "$home/bin/java" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC $limits -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 \
   -Dstderr.encoding=UTF-8 -cp "$classes" Main "$@"

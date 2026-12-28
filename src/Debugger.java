@@ -1,12 +1,14 @@
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 
-/** Breakpoints of a project, and jdb, which is started with them. */
+/** Starts jdb with the breakpoints of the editor. */
 final class Debugger {
     private static final long PATIENCE = 15 * 60;
     /** In seconds: until then a program that was started at the same time may not be known yet. */
@@ -25,40 +27,34 @@ final class Debugger {
         return settings.folder("debug").resolve("port");
     }
 
-    /** By what jdb calls them, such as com.example.Shop:12, with the file. */
-    Map<String, String> breakpoints() {
-        Map<String, String> found = new LinkedHashMap<>();
-        for (String line : Project.first(settings.get("breakpoints")).split("\n")) {
-            String[] fields = line.split("\t");
-            if (fields.length == 2) found.put(fields[0], fields[1]);
+    /** What the editor set, by what jdb calls it, such as com.example.Shop:12. The app writes a line and a file in each line. */
+    static Set<String> places(Path breakpoints, Consumer<String> report) throws IOException {
+        Set<String> found = new LinkedHashSet<>();
+        for (String[] fields : read(breakpoints)) {
+            Path file = Path.of(fields[1]);
+            // Another debugger can be meant.
+            if (!file.toString().endsWith(".java") || !Files.exists(file)) continue;
+            try {
+                found.add(Syntax.stopAt(file, Integer.parseInt(fields[0])));
+            } catch (Problem problem) {
+                report.accept(file.getFileName() + ": " + problem.getMessage());
+            }
         }
         return found;
     }
 
-    private void save(Map<String, String> breakpoints) throws IOException {
-        List<String> lines = new ArrayList<>();
-        breakpoints.forEach((place, file) -> lines.add(place + "\t" + file));
-        settings.set("breakpoints", String.join("\n", lines));
+    private static List<String[]> read(Path breakpoints) throws IOException {
+        if (!Files.exists(breakpoints)) return List.of();
+        return Files.readAllLines(breakpoints).stream().map(line -> line.split("\t", 2)).filter(fields -> fields.length == 2).toList();
     }
 
-    void toggle(Path file, int line) throws IOException {
-        Map<String, String> all = breakpoints();
-        String place = Syntax.stopAt(file, line);
-        boolean isNew = all.remove(place) == null;
-        if (isNew) all.put(place, project.top.relativize(file).toString());
-        save(all);
-        System.out.println((isNew ? "Breakpoint set: " : "Breakpoint removed: ") + place);
-        System.out.println("It counts from the next time that the debugger is started.");
-    }
-
-    void remove(String place) throws IOException {
-        Map<String, String> all = breakpoints();
-        all.remove(place);
-        save(all);
+    /** For the panel, such as Shop.java:12. */
+    static List<String> shown(Path breakpoints) throws IOException {
+        return read(breakpoints).stream().filter(fields -> fields[1].endsWith(".java")).map(fields -> Path.of(fields[1]).getFileName() + ":" + fields[0]).toList();
     }
 
     /** Waits until the program is ready, then hands the terminal over to jdb. */
-    void attach(String nonce) throws IOException, InterruptedException {
+    void attach(Path breakpoints, String nonce) throws IOException, InterruptedException {
         System.out.println("Waiting for the program…");
         String port = null;
         for (long second = 0; port == null; second++) {
@@ -74,9 +70,14 @@ final class Debugger {
         command.addAll(List.of("-connect", "com.sun.jdi.SocketAttach:hostname=127.0.0.1,port=" + port));
         Process jdb = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var input = jdb.getOutputStream();
-        for (String place : breakpoints().keySet()) input.write(("stop at " + place + "\n").getBytes());
+        String before = textOf(breakpoints);
+        Set<String> set = places(breakpoints, System.out::println);
+        for (String place : set) input.write(("stop at " + place + "\n").getBytes());
         input.write("run\n".getBytes());
         input.flush();
+        Thread follower = new Thread(() -> follow(breakpoints, before, set, input));
+        follower.setDaemon(true);
+        follower.start();
         System.out.println("Useful: where, locals, print NAME, step, next, cont, list, stop at CLASS:LINE, quit");
         Thread keyboard = new Thread(() -> {
             byte[] line = new byte[4096];
@@ -90,6 +91,32 @@ final class Debugger {
         keyboard.setDaemon(true);
         keyboard.start();
         System.exit(jdb.waitFor());
+    }
+
+    /** What is set or removed in the editor from now on counts at once. */
+    private static void follow(Path breakpoints, String before, Set<String> set, OutputStream input) {
+        try {
+            while (true) {
+                Thread.sleep(500);
+                String now = textOf(breakpoints);
+                if (now.equals(before)) continue;
+                before = now;
+                Set<String> next = places(breakpoints, System.out::println);
+                StringBuilder commands = new StringBuilder();
+                for (String place : set) if (!next.contains(place)) commands.append("clear ").append(place).append('\n');
+                for (String place : next) if (!set.contains(place)) commands.append("stop at ").append(place).append('\n');
+                set = next;
+                // As one piece, so that it does not get into a line from the keyboard.
+                input.write(commands.toString().getBytes());
+                input.flush();
+            }
+        } catch (IOException | InterruptedException ended) {
+            // jdb is gone.
+        }
+    }
+
+    private static String textOf(Path breakpoints) throws IOException {
+        return Files.exists(breakpoints) ? Files.readString(breakpoints) : "";
     }
 
     /** Whether the program, or any one that is debugged, still runs or is still compiled. */
