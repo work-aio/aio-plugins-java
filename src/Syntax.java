@@ -8,13 +8,20 @@ import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreeScanner;
 import com.sun.source.util.Trees;
+import java.io.File;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Stream;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
@@ -45,28 +52,132 @@ final class Syntax {
     }
 
     /**
-     * Prints what is wrong with the syntax of a file, as file:line:column: message. Types and names are not
-     * looked at: without all libraries and what Lombok adds, that would find mistakes that are none.
+     * Prints what is wrong in a file, as file:line:column: error: message. Types and names are only looked at when the
+     * syntax is right and all libraries are known: without them, that would find mistakes that are none.
      */
-    static void check(Project project, Path file) throws IOException {
+    static void check(Project project, Settings settings, Path file) throws IOException, InterruptedException {
         Project.Module module = project.of(file);
         int wanted = module == null ? 0 : module.java();
         int own = Runtime.version().feature();
         if (wanted > own) throw new Problem("This project is written for Java " + wanted + ". Download it in the Java tab to check its files.");
-        List<String> options = new ArrayList<>(List.of("-proc:none"));
         // Words such as "record" and "yield" can be names in old code.
-        if (wanted >= 8) options.addAll(List.of("--release", String.valueOf(wanted)));
+        List<String> options = wanted >= 8 ? List.of("--release", String.valueOf(wanted)) : List.of();
+        List<Diagnostic<? extends JavaFileObject>> found = compile(file, List.of(), options, JavacTask::parse);
+        if (!found.isEmpty() || module == null || file.endsWith("module-info.java")) {
+            print(file, found);
+            return;
+        }
+        if (settings.get("trusted") == null) {
+            onlySyntax(file, "Click \"Allow\" in the Java tab, or start the project once, to check imports and types too.");
+            return;
+        }
+        // Lombok only works with the versions of Java that it knows, and a new one can be too new for it.
+        Jdk jdk = Jdk.choose(settings.get("jdk"), wanted);
+        Jdk closest = Jdk.choose(null, Math.max(Math.max(17, wanted), jdk == null ? 0 : jdk.major()));
+        if (closest != null && !closest.home().equals(System.getenv("AIO_HOME"))) {
+            again(closest, file);
+            return;
+        }
+        Sources sources = new Sources(project, settings);
+        List<String> libraries;
+        try {
+            libraries = sources.librariesOf(module, isTest(module, file));
+        } catch (Problem unknown) {
+            onlySyntax(file, "The libraries of this project could not be read. " + unknown.getMessage());
+            return;
+        }
+        String lombok = libraries.stream().filter(path -> path.matches(".*/lombok-\\d[^/]*\\.jar")).findFirst().orElse(null);
+        if (lombok != null) {
+            lombok = sources.lombokFor(lombok);
+            // Its annotations have to be those that it knows, so it comes before the one of the project.
+            libraries = Stream.concat(Stream.of(lombok), libraries.stream()).toList();
+        }
+        print(file, analyze(project, module, file, libraries, lombok, options));
+    }
+
+    /** The same in another version of Java. */
+    private static void again(Jdk jdk, Path file) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(List.of(jdk.home() + "/bin/java"));
+        command.addAll(ManagementFactory.getRuntimeMXBean().getInputArguments());
+        command.addAll(List.of("-cp", System.getProperty("java.class.path"), "Main", "syntax", file.toString()));
+        ProcessBuilder builder = new ProcessBuilder(command).inheritIO();
+        builder.environment().put("AIO_HOME", jdk.home());
+        int code = builder.start().waitFor();
+        if (code != 0) System.exit(code);
+    }
+
+    private static List<Diagnostic<? extends JavaFileObject>> analyze(Project project, Project.Module module, Path file, List<String> libraries, String lombok, List<String> options) throws IOException {
+        List<String> all = new ArrayList<>(options);
+        // Without this, a wrong import hides all other mistakes.
+        all.addAll(List.of("-implicit:none", "-Xmaxerrs", "100000", "-XDshould-stop.ifError=FLOW", "-classpath", String.join(File.pathSeparator, libraries)));
+        List<String> generating = new ArrayList<>(all);
+        generating.addAll(lombok == null ? List.of("-proc:none") : List.of("-processorpath", lombok));
+        try {
+            // What was compiled before is enough most of the time. When it is not, it can be too old.
+            var found = compile(file, List.of(), generating, JavacTask::analyze);
+            return found.isEmpty() ? found : compile(file, codeFor(project, module, file), generating, JavacTask::analyze);
+        } catch (RuntimeException | Error broken) {
+            // Without what Lombok adds, only imports can be judged.
+            all.add("-proc:none");
+            List<String> lines = read(file).lines().toList();
+            return compile(file, codeFor(project, module, file), all, JavacTask::analyze).stream()
+                .filter(problem -> problem.getLineNumber() > 0 && lines.get((int) problem.getLineNumber() - 1).strip().startsWith("import ")).toList();
+        }
+    }
+
+    private static boolean isTest(Project.Module module, Path file) {
+        return !file.startsWith(module.path.resolve("src/main/java"));
+    }
+
+    /** The other code of a module, and of those that it needs. */
+    private static List<Path> codeFor(Project project, Project.Module module, Path file) throws IOException {
+        List<Path> found = new ArrayList<>();
+        for (Project.Module other : project.modules) {
+            if (!project.needs(module, other, new HashSet<>())) continue;
+            for (String folder : other == module && isTest(module, file) ? List.of("src/main/java", "src/test/java") : List.of("src/main/java")) {
+                if (!Files.isDirectory(other.path.resolve(folder))) continue;
+                try (Stream<Path> files = Files.walk(other.path.resolve(folder))) {
+                    files.filter(path -> path.toString().endsWith(".java") && !path.endsWith("module-info.java") && !path.equals(file)).forEach(found::add);
+                }
+            }
+        }
+        return found;
+    }
+
+    private interface Step {
+        void take(JavacTask task) throws IOException;
+    }
+
+    /** The errors in a file, which can need others. */
+    private static List<Diagnostic<? extends JavaFileObject>> compile(Path file, List<Path> others, List<String> options, Step step) throws IOException {
         DiagnosticCollector<JavaFileObject> problems = new DiagnosticCollector<>();
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        JavaFileObject unit = inMemory(file.toUri(), read(file));
+        List<JavaFileObject> units = new ArrayList<>(List.of(unit));
+        for (Path other : others) units.add(inMemory(other.toUri(), read(other)));
         try (var files = compiler.getStandardFileManager(problems, Locale.ENGLISH, null)) {
-            var task = (JavacTask) compiler.getTask(null, files, problems, options, null, List.of(inMemory(file.toUri(), read(file))));
-            task.parse();
+            step.take((JavacTask) compiler.getTask(null, files, problems, options, null, units));
         }
+        List<Diagnostic<? extends JavaFileObject>> found = new ArrayList<>();
         for (Diagnostic<? extends JavaFileObject> problem : problems.getDiagnostics()) {
-            if (problem.getKind() != Diagnostic.Kind.ERROR || problem.getSource() == null) continue;
-            String message = problem.getMessage(Locale.ENGLISH).replaceAll("\\s*\\n\\s*", " ");
-            System.out.println(file + ":" + Math.max(1, problem.getLineNumber()) + ":" + Math.max(1, problem.getColumnNumber()) + ": " + message);
+            // It says so when it does not know this version of Java.
+            if (problem.getMessage(Locale.ENGLISH).contains("lombok will not work")) throw new IllegalStateException("Lombok does not work");
+            if (problem.getKind() == Diagnostic.Kind.ERROR && problem.getSource() != null && problem.getSource().toUri().equals(unit.toUri())) found.add(problem);
         }
+        return found;
+    }
+
+    private static void print(Path file, List<Diagnostic<? extends JavaFileObject>> problems) {
+        Set<String> lines = new LinkedHashSet<>();
+        for (Diagnostic<? extends JavaFileObject> problem : problems.stream().sorted(Comparator.comparing(Diagnostic::getPosition)).toList()) {
+            String message = problem.getMessage(Locale.ENGLISH).replaceAll("\\s*\\n\\s*", " ");
+            lines.add(file + ":" + Math.max(1, problem.getLineNumber()) + ":" + Math.max(1, problem.getColumnNumber()) + ": error: " + message);
+        }
+        lines.forEach(System.out::println);
+    }
+
+    private static void onlySyntax(Path file, String reason) {
+        System.out.println(file + ":1:1: info: Only the syntax was checked. " + reason.replaceAll("\\s*\\n\\s*", " "));
     }
 
     /**

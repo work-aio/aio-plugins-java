@@ -23,7 +23,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -48,13 +51,22 @@ final class Sources {
     private static final String JDK = "jdk";
     private static final String DECOMPILER = "https://repo.maven.apache.org/maven2/org/vineflower/vineflower/1.12.0/vineflower-1.12.0.jar";
     private static final String DECOMPILER_SUM = "1dfcfe974395734fa467ce620661c7623d05ba83670de0529b1fbd63ff548b9d";
+    /** Works with Java 17 to 25, and also in place of the older versions that projects have. */
+    private static final String LOMBOK_VERSION = "1.18.46";
+    private static final String LOMBOK = "https://repo.maven.apache.org/maven2/org/projectlombok/lombok/" + LOMBOK_VERSION + "/lombok-" + LOMBOK_VERSION + ".jar";
+    private static final String LOMBOK_SUM = "01f7b1a015e33e2b62d5f5f37053306357ab1415fd181fcba7794f5d198c1126";
     /** The app stops everything after 2 minutes. */
     private static final int PATIENCE = 90;
+    /** How long checks do not go online again after that failed, in minutes: they come with each save. */
+    private static final int PAUSE = 10;
 
     private final Project project;
     private final Settings settings;
     /** Why the libraries are not known, if so. */
     private String failure;
+    /** What Maven is asked for: "test" is all, and "compile" what code has that is not for tests. */
+    private String scope = "test";
+    private boolean online = true;
 
     Sources(Project project, Settings settings) {
         this.project = project;
@@ -359,7 +371,7 @@ final class Sources {
                     }
                 }
             }
-            Process process = new ProcessBuilder(System.getenv("AIO_HOME") + "/bin/java", "-jar", decompiler().toString(), "--log-level=error", in.toString(), out.toString())
+            Process process = new ProcessBuilder(System.getenv("AIO_HOME") + "/bin/java", "-jar", download(DECOMPILER, DECOMPILER_SUM, "Vineflower, which is needed to show a library without its code,").toString(), "--log-level=error", in.toString(), out.toString())
                 .redirectErrorStream(true).redirectOutput(work.resolve("log").toFile()).start();
             if (!process.waitFor(PATIENCE, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
@@ -377,16 +389,27 @@ final class Sources {
         }
     }
 
-    /** Vineflower, downloaded the first time. Only the file that was looked at when this was written is taken. */
-    private Path decompiler() throws IOException, InterruptedException {
-        Path file = settings.data.resolve(DECOMPILER.substring(DECOMPILER.lastIndexOf('/') + 1));
+    /** The Lombok to check with: the one of the project only when that is newer, or when there is no connection. */
+    String lombokFor(String own) throws IOException, InterruptedException {
+        String version = Path.of(own).getFileName().toString().replaceAll("^lombok-|\\.jar$", "");
+        if (Jdk.compare(version, LOMBOK_VERSION) >= 0) return own;
+        try {
+            return download(LOMBOK, LOMBOK_SUM, "Lombok").toString();
+        } catch (Problem offline) {
+            return own;
+        }
+    }
+
+    /** A tool of this plugin, downloaded the first time. Only the file that was looked at when this was written is taken. */
+    private Path download(String address, String wanted, String name) throws IOException, InterruptedException {
+        Path file = settings.data.resolve(address.substring(address.lastIndexOf('/') + 1));
         if (Files.exists(file)) return file;
-        HttpRequest request = HttpRequest.newBuilder(URI.create(DECOMPILER)).timeout(Duration.ofSeconds(60)).build();
+        HttpRequest request = HttpRequest.newBuilder(URI.create(address)).timeout(Duration.ofSeconds(60)).build();
         HttpResponse<byte[]> response;
         try {
-            response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofByteArray());
+            response = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build().send(request, HttpResponse.BodyHandlers.ofByteArray());
         } catch (IOException offline) {
-            throw new Problem("Vineflower, which is needed to show a library without its code, could not be downloaded.");
+            throw new Problem(name + " could not be downloaded.");
         }
         String sum;
         try {
@@ -394,8 +417,8 @@ final class Sources {
         } catch (java.security.NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
-        if (!sum.equals(DECOMPILER_SUM)) throw new Problem("The download of Vineflower is damaged: its checksum is wrong.");
-        Path next = Files.createTempFile(settings.data, "vineflower", null);
+        if (!sum.equals(wanted)) throw new Problem(name + " was damaged when it was downloaded: its checksum is wrong.");
+        Path next = Files.createTempFile(settings.data, "download", null);
         Files.write(next, response.body());
         return Files.move(next, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
@@ -403,12 +426,12 @@ final class Sources {
     // ---------- the libraries of a module ----------
 
     private Path listOf(Project.Module module) throws IOException {
-        return settings.folder("classpath").resolve(Settings.hash(module.folder) + ".all");
+        return settings.folder("classpath").resolve(Settings.hash(module.folder) + (scope.equals("test") ? ".all" : ".compile"));
     }
 
-    /** Changes whenever a pom.xml does. */
+    /** Changes whenever a pom.xml does, or what was chosen for Maven. */
     private String sum() throws IOException {
-        StringBuilder all = new StringBuilder();
+        StringBuilder all = new StringBuilder(Launch.chosen(project, "profiles"));
         for (Project.Module module : project.modules) all.append(Files.readString(module.path.resolve("pom.xml"), StandardCharsets.ISO_8859_1));
         return Settings.hash(all.toString());
     }
@@ -416,12 +439,31 @@ final class Sources {
     private boolean isFresh(Project.Module module) throws IOException {
         if (module == null) return true;
         List<String> known = Files.exists(listOf(module)) ? Files.readAllLines(listOf(module)) : List.of();
-        return !known.isEmpty() && known.get(0).equals(sum());
+        if (known.isEmpty() || !known.get(0).equals(sum())) return false;
+        // They can be deleted from ~/.m2.
+        return known.size() < 2 || Stream.of(known.get(1).split(File.pathSeparator)).allMatch(path -> !path.endsWith(".jar") || Files.exists(Path.of(path)));
+    }
+
+    /** All that the code of a module can use. Maven is only asked, and downloads, when something is not known. */
+    List<String> librariesOf(Project.Module module, boolean tests) throws IOException, InterruptedException {
+        scope = tests ? "test" : "compile";
+        Path failed = settings.folder("classpath").resolve(listOf(module).getFileName() + ".failed");
+        String before = "";
+        if (Files.exists(failed) && Files.getLastModifiedTime(failed).toInstant().isAfter(Instant.now().minus(Duration.ofMinutes(PAUSE)))) before = Files.readString(failed);
+        online = !before.startsWith(sum() + "\n");
+        List<String> found = libraries(module, !isFresh(module));
+        if (failure == null) return found;
+        if (!online) throw new Problem(before.substring(before.indexOf('\n') + 1));
+        Files.writeString(failed, sum() + "\n" + failure);
+        throw new Problem(failure);
     }
 
     private List<String> libraries(Project.Module module, boolean ask) throws IOException, InterruptedException {
         LinkedHashSet<String> found = new LinkedHashSet<>();
-        for (Project.Module other : project.modules) {
+        List<Project.Module> modules = new ArrayList<>(project.modules);
+        // Two applications can have a class of the same name: its own comes first, then those of modules that it needs.
+        if (module != null) modules.sort(Comparator.comparing(other -> other == module ? 0 : project.needs(module, other, new HashSet<>()) ? 1 : 2));
+        for (Project.Module other : modules) {
             for (String folder : List.of("target/classes", "target/test-classes")) {
                 if (Files.isDirectory(other.path.resolve(folder))) found.add(other.path.resolve(folder).toString());
             }
@@ -443,6 +485,12 @@ final class Sources {
         return List.copyOf(found);
     }
 
+    private static List<String> with(String option, List<String> goals) {
+        List<String> all = new ArrayList<>(List.of(option));
+        all.addAll(goals);
+        return all;
+    }
+
     private void askMaven(Project.Module module) throws IOException, InterruptedException {
         if (settings.get("trusted") == null) {
             // Looking at a name must not run the code of a project that was only opened to read it.
@@ -455,13 +503,21 @@ final class Sources {
             String profiles = "";
             Configs configs = new Configs(project, settings);
             for (Config config : configs.all) if (config.module == module) profiles = Project.first(profiles, Launch.effective(settings, config, "maven", ""));
+            profiles = Project.first(profiles, Launch.chosen(project, "profiles"));
             Jdk jdk = Jdk.choose(settings.get("jdk"), module.java());
-            // What is on this Mac is enough most of the time. Modules that need each other have to be compiled first.
-            List<List<String>> ways = List.of(List.of("--offline", "dependency:build-classpath"), List.of("compile", "dependency:build-classpath"));
+            // What is on this Mac is enough most of the time. Modules only find each other after "compile", which is
+            // reached without compiling: the code can be half written.
+            List<String> skipping = List.of("compile", "-Dmaven.main.skip=true", "dependency:build-classpath");
+            List<String> compiling = List.of("compile", "dependency:build-classpath");
+            List<List<String>> ways = new ArrayList<>(List.of(List.of("--offline", "dependency:build-classpath"), with("--offline", skipping), with("--offline", compiling)));
+            if (online) ways.addAll(List.of(skipping, compiling));
+            boolean isMissing = false;
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE);
             for (List<String> goals : ways) {
+                // Only what makes code for one module can need the classes of another. That finds no libraries.
+                if (isMissing && goals.containsAll(compiling) && !goals.containsAll(skipping)) continue;
                 List<String> command = Launch.maven(project, module, profiles, goals);
-                command.addAll(List.of("--batch-mode", "--quiet", "-Dmdep.outputFile=" + out, "-DincludeScope=test"));
+                command.addAll(List.of("--batch-mode", "--quiet", "-Dmdep.outputFile=" + out, "-DincludeScope=" + scope));
                 ProcessBuilder builder = new ProcessBuilder(command).directory(project.top.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
                 if (jdk != null) builder.environment().put("JAVA_HOME", jdk.home());
                 Process process = builder.start();
@@ -477,6 +533,7 @@ final class Sources {
                     failure = null;
                     return;
                 }
+                isMissing = Files.readString(log, StandardCharsets.ISO_8859_1).matches("(?s).*Could not (resolve|collect|find) .*");
             }
             failure = Files.readAllLines(log, StandardCharsets.ISO_8859_1).stream().filter(line -> line.contains("ERROR")).findFirst().orElse("Maven failed.").replaceFirst("^.*?\\[ERROR]\\s*", "");
         } finally {

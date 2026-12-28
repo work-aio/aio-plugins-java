@@ -1,7 +1,7 @@
 # Java for Work-AiO
 
 Adds a **Java** tab to **Carson CLI**, the terminal and code window of Work-AiO. It finds out how a project is started,
-runs and debugs it, and manages the versions of Java on your Mac. In the editor it marks syntax errors, and
+runs and debugs it, and manages the versions of Java on your Mac. In the editor it marks errors, and
 `Cmd`+click opens the classes of libraries.
 
 ![The Java tab](images/java.png)
@@ -86,19 +86,31 @@ here.
 
 ## In the editor
 
-- **Syntax errors:** right-click a file and choose *Check file*, or turn on checks for a project in `⚙`, so that files
-  are checked when they are saved. Only the syntax is looked at, not types and names.
+- **Errors:** right-click a file and choose *Check file*, or turn on checks for a project in `⚙`, so that files
+  are checked when they are saved. Wrong syntax, imports of classes that do not exist, and wrong names and types are
+  marked. Without a `pom.xml`, only the syntax is looked at.
 - **Libraries:** `Cmd`+click a class, a method or a field. When it is not in the project, its code is opened in a tab
   that cannot be edited: from the `-sources.jar` in `~/.m2`, from the JDK, or else decompiled. You can go on from there.
-  Maven is asked which libraries there are, and it can run code of the project. So that happens only after you started
-  the project here once, or clicked *Allow* in the tab. After a `pom.xml` was changed, the first time takes longer.
+
+For imports, types and libraries, Maven is asked which libraries there are, and downloads those that are missing. It
+is the one that was chosen in the tab of [aio-plugins-java-maven](https://github.com/work-aio/aio-plugins-java-maven),
+with its profiles. A library that is in no `pom.xml` is not looked for: its import is marked. Maven, and Lombok, can run
+code of the project. So they are only started after you started the project here once, or clicked *Allow* in the tab.
+After a `pom.xml` was changed, the first time takes longer.
+
+When a project uses Lombok, a check takes version 1.18.46 in place of an older one, so that it works with Java 17 to 25.
+The project itself and how it is built stay the same.
+
+A check uses what was compiled last. When you change a class, others that do not fit any more are only marked after the
+project was compiled again.
 
 ## What it does on your Mac
 
 - It runs the scripts in [`scripts`](scripts) and the code in [`src`](src), which it compiles the first time. It starts
   Maven, Java, `jdb` and Tomcat as described above. They run code of your project.
-- It connects to `corretto.github.io` and `corretto.aws` for versions of Java, and once to `repo.maven.apache.org` for
-  [Vineflower](https://vineflower.org), which decompiles. Its checksum is part of this plugin.
+- It connects to `corretto.github.io` and `corretto.aws` for versions of Java, and once each to `repo.maven.apache.org`
+  for [Vineflower](https://vineflower.org), which decompiles, and [Lombok](https://projectlombok.org), for checks. Their
+  checksums are part of this plugin.
 - It saves downloads and choices in `~/Library/Application Support/aio-java`. That is not encrypted, so do not write
   passwords into the options. The folder stays when you remove the plugin.
 - A Tomcat that it uses stays as it is: ports and the application are in a folder of their own.
@@ -111,7 +123,9 @@ here.
 | It still runs after its tab was closed | Choose it in the list and click *Stop* |
 | *There is no Maven on this Mac* | Install [aio-plugins-java-maven](https://github.com/work-aio/aio-plugins-java-maven) and download one there |
 | *No Tomcat … was found* | Unpack one into your home folder. Up to version 9 for `javax.servlet`, 10 and later for `jakarta.servlet` |
-| *The libraries of this project could not be read* | Maven tells why. Run the project once, and look at the tab |
+| *The libraries of this project could not be read* | Maven tells why. Run the project once, and look at the tab. Checks only go online again after 10 minutes, or when a `pom.xml` was changed |
+| A class is not found that MapStruct, QueryDSL or another generator makes | Compile the project once |
+| Only imports are marked, not types | Lombok could not be downloaded, and the older version of the project does not work with the Java that checks it, which is 17 or later |
 | A local variable is not known in `jdb` | The line is not in the method, or the code was compiled without `-g` |
 
 Gradle and Kotlin are not supported yet.

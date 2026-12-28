@@ -33,7 +33,7 @@ public final class Main {
             case "attach" -> new Debugger(project, settings).attach(arguments.length > 1 ? arguments[1] : "");
             case "breakpoint" -> new Debugger(project, settings).toggle(Path.of(arguments[1]).toRealPath(), Integer.parseInt(arguments[2]));
             case "unbreak" -> new Debugger(project, settings).remove(input().trim());
-            case "syntax" -> Syntax.check(project, Path.of(arguments[1]).toRealPath());
+            case "syntax" -> Syntax.check(project, settings, Path.of(arguments[1]).toRealPath());
             case "source" -> new Sources(project, settings).answer(input());
             default -> throw new Problem("There is nothing called " + arguments[0] + ".");
         }

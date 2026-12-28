@@ -38,10 +38,10 @@
   "checks": [
     {
       "id": "syntax",
-      "title": "Java syntax",
+      "title": "Java",
       "files": ["*.java"],
       "run": ["/bin/bash", "${plugin}/scripts/java.sh", "syntax", "${file}"],
-      "pattern": "^(?<file>/.+\\.java):(?<line>\\d+):(?<column>\\d+): (?<message>.+)$"
+      "pattern": "^(?<file>/.+\\.java):(?<line>\\d+):(?<column>\\d+): (?<severity>error|info): (?<message>.+)$"
     }
   ],
   "sources": [

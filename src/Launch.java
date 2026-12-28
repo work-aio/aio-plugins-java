@@ -1,9 +1,12 @@
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -210,9 +213,26 @@ final class Launch {
         return launcher(project, module == null ? project.top : module.path);
     }
 
-    /** The wrapper of the project, or a Maven that is found on this Mac. */
+    /** What was chosen for the project in the tab of the plugin for Maven, such as "profiles". Empty when nothing was. */
+    static String chosen(Project project, String name) {
+        try {
+            // It names the file as "pwd -P | shasum" does, which is with the end of the line.
+            byte[] sum = MessageDigest.getInstance("SHA-1").digest((project.top + "\n").getBytes(StandardCharsets.UTF_8));
+            Path file = Path.of(System.getenv("AIO_DATA")).resolveSibling("aio-maven/projects").resolve(HexFormat.of().formatHex(sum));
+            if (!Files.exists(file)) return "";
+            return Files.readAllLines(file).stream().filter(line -> line.startsWith(name + "\t")).map(line -> line.substring(name.length() + 1)).findFirst().orElse("");
+        } catch (IOException unreadable) {
+            return "";
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** The one that was chosen, the wrapper of the project, or a Maven that is found on this Mac. */
     static List<String> launcher(Project project, Path folder) {
         List<Path> places = new ArrayList<>(List.of(folder.resolve("mvnw"), project.top.resolve("mvnw")));
+        String chosen = chosen(project, "maven");
+        if (chosen.startsWith("/")) places.add(0, Path.of(chosen));
         for (String part : System.getenv().getOrDefault("PATH", "").split(":")) if (!part.isEmpty()) places.add(Path.of(part, "mvn"));
         places.add(Path.of("/opt/homebrew/bin/mvn"));
         places.add(Path.of("/usr/local/bin/mvn"));
