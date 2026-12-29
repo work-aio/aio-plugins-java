@@ -108,11 +108,9 @@ record Tomcat(String version, String home) {
         Path code = module.path.resolve("src/main/java");
         Pattern servlet = Pattern.compile("\\b(javax|jakarta)\\.servlet\\b");
         if (Files.isDirectory(code)) {
-            try (Stream<Path> files = Files.walk(code)) {
-                for (Path file : (Iterable<Path>) files.filter(path -> path.toString().endsWith(".java"))::iterator) {
-                    Matcher found = servlet.matcher(new String(Files.readAllBytes(file), java.nio.charset.StandardCharsets.ISO_8859_1));
-                    if (found.find()) return found.group(1).equals("jakarta");
-                }
+            for (Path file : Project.codeIn(code)) {
+                Matcher found = servlet.matcher(new String(Files.readAllBytes(file), java.nio.charset.StandardCharsets.ISO_8859_1));
+                if (found.find()) return found.group(1).equals("jakarta");
             }
         }
         return module.java() >= 17;

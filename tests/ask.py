@@ -124,6 +124,47 @@ else:
     complete("main", "import sample.core.|\n", "Person", name="BadJdk", before="package sample.app;\n\n")
     complete("locked", "        people.|\n", "size ()")
 
+    # The best 100 are sent, and not the first 100: there are more that begin like this.
+    found = complete("main", "        Str|\n", "String java.lang", "StringBuilder java.lang", "StringUtils org.apache.commons.lang3")
+    # Only the word is longer now, so this comes from what is remembered, and must be the same as without it.
+    complete("main", "        StringBuil|\n", "StringBuilder java.lang", "people List<Person>")
+    complete("main", "        arrli|\n", "ArrayList java.util")
+    complete("main", "        sb|\n", "StringBuilder java.lang")
+    for name, code in {"comment": "        // the re|\n", "text": "        String a = \"the re|\";\n", "long comment": "        /* it's \" the re| */\n", "text block": "        String a = \"\"\"\n            \" the re|\n            \"\"\";\n"}.items():
+        tell(f"nothing in a {name}", complete("main", code) == {}, name)
+    complete("main", "        String a = \"//\"; char b = '\"'; peop|\n", "people List<Person>")
+
+    complete("main", "        java.util.concurrent.TimeUnit unit = null; switch (unit) { case D| }\n", "DAYS", without=["people", "for"])
+    found = complete("main", "        java.util.concurrent.TimeUnit unit = D|\n", "DAYS TimeUnit")
+    wanted = {"template": "TimeUnit.DAYS", "edits": [{"from": len("package sample.app;\n\nimport java.util.List;\n"), "insert": "import java.util.concurrent.TimeUnit;\n"}]}
+    tell("value of an enum with its import", wanted.items() <= found.get("DAYS TimeUnit", {}).items(), found.get("DAYS TimeUnit"))
+    found = complete("main", "        int number = 1; String text = \"\"; String name = t|\n", "number int", "text String")
+    tell("the wanted type is first", found["text String"]["boost"] > found["number int"]["boost"], found)
+    found = complete("main", "        Collectors.|\n", "toList ()", without=["class"])
+    item = next(item for key, item in found.items() if key.startswith("toList ()"))
+    tell("a class before the dot is imported", item.get("edits") == [{"from": len("package sample.app;\n\nimport java.util.List;\n"), "insert": "import java.util.stream.Collectors;\n"}], item)
+    complete("main", "        Entr|\n", "Entry java.util.Map")
+    complete("main", "import static java.util.Collections.|\n", "emptyList", name="BadJdk", before="package sample.app;\n\n")
+    found = complete("main", "import java.util.|\n", "Map java.util.Map", "concurrent", without=["Entry"], name="BadJdk", before="package sample.app;\n\n")
+    tell("a class is no package", sum(item["label"] == "Map" for item in found.values()) == 1, [key for key in found if key.startswith("Map")])
+    code = "        Object it = null; if (it instanceof Person) { it.| }\n"
+    found = complete("main", code, "getName (): String", "hashCode ()")
+    at = read("main", "Good").index("    static Good empty() {\n") + len("    static Good empty() {\n") + code.index("it.|")
+    tell("after instanceof", found.get("getName (): String", {}).get("edits") == [{"from": at, "insert": "((Person) "}, {"from": at + 2, "insert": ")"}], found.get("getName (): String"))
+    found = complete("main", "    toStr|\n", "toString (): String", without=["sout", "for", "people"], before="class Good {\n")
+    tell("a method is overridden", found.get("toString (): String", {}).get("template", "").startswith("@Override\npublic String toString() {"), found.get("toString (): String"))
+    complete("main", "    p|\n", "private", "psvm", without=["package-info", "people", "sout"], before="class Good {\n")
+
+    # What is typed does not wait for a check, and the check is answered all the same.
+    text = read("main", "BadType")
+    file = f"{work}/main/{path_of('BadType')}"
+    for number, question in enumerate([{"do": "problems"}, {"do": "completions", "offset": text.index("Nobody") + 3}], last + 1):
+        service.stdin.write(json.dumps({"id": number, "project": f"{work}/main", "path": file, "text": text, **question}) + "\n")
+    service.stdin.flush()
+    last += 2
+    answers = {answer["id"]: answer["result"] for answer in (json.loads(service.stdout.readline()) for _ in range(2))}
+    tell("a check that gave way is answered", len((answers[last - 1] or {}).get("problems", [])) == 2 and answers[last]["items"], answers[last - 1])
+
     source("main", "Good", "StringUtils", 13, None, ".jar/org/apache/commons/lang3/StringUtils.java", "class StringUtils")
     source("main", "Good", "upperCase", 13, "StringUtils", "StringUtils.java", "String upperCase(")
     found = source("main", "Good", "List", 10, None, "java.base/java/util/List.java", "interface List<")

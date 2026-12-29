@@ -1,4 +1,6 @@
 import com.sun.source.util.JavacTask;
+import com.sun.source.util.TaskEvent;
+import com.sun.source.util.TaskListener;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URL;
@@ -9,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.function.BooleanSupplier;
 import javax.annotation.processing.Processor;
 import javax.tools.DiagnosticListener;
 import javax.tools.JavaCompiler;
@@ -28,8 +31,40 @@ final class Compiler implements AutoCloseable {
 
     private final JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     private final Map<List<String>, StandardJavaFileManager> open = new LinkedHashMap<>(4, 0.75f, true);
+    /** Whether something waits that is more urgent than a check. */
+    private final BooleanSupplier isUrgent;
     private String lombok;
     private URLClassLoader lombokLoader;
+
+    /** A check that made way for something else, and has to be done again. */
+    static final class Stopped extends RuntimeException {
+        private static final long serialVersionUID = 1;
+    }
+
+    Compiler(BooleanSupplier isUrgent) {
+        this.isUrgent = isUrgent;
+    }
+
+    void makeWay() {
+        if (isUrgent.getAsBoolean()) throw new Stopped();
+    }
+
+    /** Can end with `Stopped`, after any class. */
+    void analyze(JavacTask task) throws IOException {
+        task.addTaskListener(new TaskListener() {
+            @Override
+            public void started(TaskEvent event) {
+                makeWay();
+            }
+        });
+        try {
+            task.analyze();
+        } catch (RuntimeException broken) {
+            // The compiler puts it into another one.
+            for (Throwable cause = broken; cause != null; cause = cause.getCause()) if (cause instanceof Stopped stopped) throw stopped;
+            throw broken;
+        }
+    }
 
     static JavaFileObject inMemory(URI place, String text) {
         return new SimpleJavaFileObject(place, JavaFileObject.Kind.SOURCE) {

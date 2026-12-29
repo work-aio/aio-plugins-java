@@ -118,7 +118,7 @@ const stop = attempt(async () => {
 function settle(id) {
   pending.delete(id);
   drawControl();
-  drawLists();
+  if (!isTyping()) drawLists();
   void watch();
 }
 
@@ -416,7 +416,10 @@ const download = attempt(async () => {
   say("download-status", "The tab shows how far it is.");
   for (let time = 0; time < 200 && mine === turn && own === downloads && jdks.length === before; time += 1) {
     await wait(3000);
-    if (mine === turn && own === downloads) await refresh().catch(() => {});
+    if (mine !== turn || own !== downloads) break;
+    // To look at the whole project takes much longer, and is only of use once there is another one.
+    const list = await task("jdks").catch(() => null);
+    if (list !== null && list.split("\n").filter(Boolean).length !== before) await refresh().catch(() => {});
   }
   if (mine === turn && own === downloads) say("download-status", "");
 });

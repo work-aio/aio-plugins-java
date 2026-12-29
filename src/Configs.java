@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.w3c.dom.Element;
 
@@ -33,7 +34,12 @@ final class Configs {
         this.settings = settings;
         readIntelliJ();
         List<Config> found = new ArrayList<>();
-        if (project.modules.isEmpty()) find(null, project.top, found);
+        if (project.modules.isEmpty()) {
+            find(null, project.top, found);
+            // Only then is the name of the class not enough. Otherwise what was chosen for it stays.
+            var byClass = found.stream().collect(Collectors.groupingBy(config -> config.mainClass));
+            for (List<Config> same : byClass.values()) if (same.size() > 1) for (Config config : same) config.place = project.top.relativize(Path.of(config.folder)).toString();
+        }
         for (Project.Module module : project.modules) {
             Path code = module.path.resolve("src/main/java");
             int before = found.size();
@@ -48,7 +54,7 @@ final class Configs {
         }
         // One from IntelliJ knows more, such as the profile.
         for (Config config : found) {
-            boolean isKnown = all.stream().anyMatch(other -> other.type == config.type && other.module == config.module && other.mainClass.equals(config.mainClass));
+            boolean isKnown = all.stream().anyMatch(other -> other.fromIntelliJ && other.type == config.type && other.module == config.module && other.mainClass.equals(config.mainClass));
             if (!isKnown) all.add(config);
         }
         all.sort(Comparator.comparing((Config config) -> !config.isApplication()).thenComparing(config -> config.type).thenComparing(config -> config.name));
@@ -66,11 +72,9 @@ final class Configs {
     // ---------- from the code ----------
 
     private void find(Project.Module module, Path code, List<Config> found) throws IOException {
-        try (Stream<Path> files = Files.walk(code)) {
-            for (Path file : (Iterable<Path>) files.filter(path -> path.toString().endsWith(".java")).limit(MAX_FILES).sorted()::iterator) {
-                Config config = ofFile(module, file);
-                if (config != null) found.add(config);
-            }
+        for (Path file : Project.codeIn(code).stream().limit(MAX_FILES).sorted().toList()) {
+            Config config = ofFile(module, file);
+            if (config != null) found.add(config);
         }
     }
 
@@ -270,7 +274,9 @@ final class Configs {
         String text = Syntax.read(file);
         String className = className(file, text);
         // The whole file is meant, not one test in it.
-        for (Config config : all) if (config.mainClass.equals(className) && config.module == module && config.method.isEmpty()) return config;
+        for (Config config : all) {
+            if (config.mainClass.equals(className) && config.module == module && config.method.isEmpty() && (module != null || config.folder.equals(file.toString()))) return config;
+        }
         if (module != null && file.startsWith(module.path.resolve("src/test/java"))) {
             if (ofFile(module, file) != null && !TEST.matcher(text).find()) throw new Problem("A main among the tests cannot be started here.");
             Config test = make(Config.Type.JUNIT, module, className, file.getFileName().toString().replaceFirst("\\.java$", ""));

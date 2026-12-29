@@ -165,6 +165,35 @@ final class Project {
         module.parent = parent;
     }
 
+    /** The .java files in a folder. What cannot be read is left out. */
+    static List<Path> codeIn(Path folder) throws IOException {
+        List<Path> found = new ArrayList<>();
+        Files.walkFileTree(folder, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path next, BasicFileAttributes attributes) {
+                String name = next.getFileName().toString();
+                return !next.equals(folder) && (name.startsWith(".") || name.equals("node_modules")) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (file.toString().endsWith(".java")) found.add(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException problem) {
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path next, IOException problem) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return found;
+    }
+
     private Module at(Path folder) {
         for (Module module : modules) if (module.path.equals(folder)) return module;
         return null;

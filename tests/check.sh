@@ -117,6 +117,24 @@ for group in main offline missing chosen old; do
 done
 wait
 
+# Two programs of the same name without a pom.xml, and a folder that nobody may read.
+mkdir -p "$work/plain/a" "$work/plain/b" "$work/plain/closed"
+for name in a b; do printf 'class Main {\n    public static void main(String[] args) {}\n}\n' > "$work/plain/$name/Main.java"; done
+chmod 000 "$work/plain/closed"
+plan() { (cd "$work/plain" && /bin/bash "$java" plan "$work/plan-$1" "${@:2}" 2>&1) && cat "$work/plan-$1"; }
+plan file run file "$work/plain/b/Main.java" > "$work/plan.txt"
+plan other run file "$work/plain/a/Main.java" > "$work/other.txt"
+plan one debug "$(printf '\tone')" > "$work/one.txt"
+plan two debug "$(printf '\ttwo')" > "$work/two.txt"
+found="$(cd "$work/plain" && /bin/bash "$java" find /dev/null 2>&1)"
+chmod 700 "$work/plain/closed"
+address() { grep -o 'address=127.0.0.1:[0-9]*' "$1"; }
+ok "the file that was meant" grep -q '/plain/b/Main.java' "$work/plan.txt"
+into() { grep -o "'[^']*/classes[^']*'" "$1" | head -1; }
+ok "one does not replace the other" test -n "$(into "$work/plan.txt")" -a "$(into "$work/plan.txt")" != "$(into "$work/other.txt")"
+ok "each program has a name of its own" test "$(grep -o '"id": *"[^"]*"' <<< "$found" | sort -u | wc -l)" -eq 2
+ok "a port for each debugger" test -n "$(address "$work/one.txt")" -a "$(address "$work/one.txt")" != "$(address "$work/two.txt")"
+
 ok "chosen Maven" grep -qs -- '--activate-profiles=extra' "$work/calls"
 ok "downloaded" test -f "$work/repository/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar"
 ok "online only once" test "$(wc -l < "$work/online")" -eq 1

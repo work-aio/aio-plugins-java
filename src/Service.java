@@ -18,8 +18,8 @@ import java.util.concurrent.TimeUnit;
  * on disk. What is in memory is only for the last project, and is dropped when nobody asks for a while.
  */
 final class Service {
-    /** In seconds. After that the libraries are closed. */
-    private static final int REST = 30;
+    /** In seconds. After that the libraries are closed. Opening them again is what one waits for after a pause. */
+    private static final int REST = 90;
     /** In milliseconds: until Maven is asked again after it failed. */
     private static final long PAUSE = 60_000;
     /** In milliseconds: how long a click waits for Maven. Typing does not. */
@@ -52,7 +52,11 @@ final class Service {
     /** The last question of each kind about each file: older ones need no answer any more. */
     private final Map<String, Long> last = new ConcurrentHashMap<>();
     private final Map<String, Lookup> lookups = new HashMap<>();
-    private final Compiler compiler = new Compiler();
+    private final Compiler compiler = new Compiler(() -> {
+        Question next = questions.peek();
+        return next != null && next.rank == 0;
+    });
+    private final Completion.Memory memory = new Completion.Memory();
     private Project project;
     private long projectSum;
     private List<Names.Name> own;
@@ -95,6 +99,7 @@ final class Service {
 
     private void rest() throws IOException {
         compiler.close();
+        memory.clear();
         project = null;
         own = null;
         // Gives the memory back to the Mac.
@@ -108,6 +113,13 @@ final class Service {
             // Removed when it is the last one, so that this does not grow with each file.
             boolean isLast = last.remove(question.about, question.number);
             answer.put("result", isLast ? resultOf(question.asked) : null);
+        } catch (Compiler.Stopped stopped) {
+            // It is done after what is more urgent, unless a later one came.
+            if (last.putIfAbsent(question.about, question.number) == null) {
+                questions.add(question);
+                return;
+            }
+            answer.put("result", null);
         } catch (Problem problem) {
             answer.put("error", problem.getMessage());
         } catch (Exception | Error broken) {
@@ -154,7 +166,7 @@ final class Service {
         }
         // What was compiled last can be too old, or not there: then the code itself tells.
         return new Completion(text, ((Number) asked.get("offset")).intValue())
-            .answer(compiler, file.toUri(), known, project.sources(true), Syntax.options(module), lombok, names, own);
+            .answer(compiler, memory, file.toUri(), known, project.sources(true), Syntax.options(module), lombok, names, own);
     }
 
     /** The same one as long as no pom.xml is changed. */

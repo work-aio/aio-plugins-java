@@ -22,9 +22,9 @@ final class Debugger {
         this.settings = settings;
     }
 
-    /** Where a program that waits for the debugger tells its port. */
-    static Path state(Settings settings) throws IOException {
-        return settings.folder("debug").resolve("port");
+    /** Where a program that waits for the debugger tells its port. Without a nonce, it is the last one that did. */
+    static Path state(Settings settings, String nonce) throws IOException {
+        return settings.folder("debug").resolve(nonce.isEmpty() ? "port" : "port-" + Settings.hash(nonce));
     }
 
     /** What the editor set, by what jdb calls it, such as com.example.Shop:12. The app writes a line and a file in each line. */
@@ -57,13 +57,15 @@ final class Debugger {
     void attach(Path breakpoints, String nonce) throws IOException, InterruptedException {
         System.out.println("Waiting for the program…");
         String port = null;
+        Path state = state(settings, nonce);
         for (long second = 0; port == null; second++) {
             if (second > PATIENCE) throw new Problem("The program did not start.");
-            List<String> told = Files.exists(state(settings)) ? Files.readAllLines(state(settings)) : List.of();
+            List<String> told = Files.exists(state) ? Files.readAllLines(state) : List.of();
             if (told.size() == 2 && (nonce.isEmpty() || told.get(0).equals(nonce)) && isOpen(told.get(1))) port = told.get(1);
             else if (second > START && !isRunning(nonce)) throw new Problem("No program waits for the debugger. Start one with \"Debug\" in the Java tab.");
             else Thread.sleep(1000);
         }
+        if (!nonce.isEmpty()) Files.deleteIfExists(state);
         String sources = String.join(":", project.sources(true).stream().map(Path::toString).toList());
         List<String> command = new ArrayList<>(List.of(System.getenv("AIO_HOME") + "/bin/jdb"));
         if (!sources.isEmpty()) command.addAll(List.of("-sourcepath", sources));

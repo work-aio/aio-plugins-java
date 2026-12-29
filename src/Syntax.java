@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Stream;
 import javax.tools.Diagnostic;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
@@ -106,9 +105,12 @@ final class Syntax {
             var errors = analyze(compiler, unit, List.of(), libraries.paths, lombok, options);
             if (errors.isEmpty()) return found.answer;
             // What was compiled before is enough most of the time. Now it can be too old.
+            compiler.makeWay();
             List<Path> changed = changedFor(project, module, file);
             if (changed.size() > TOO_MANY) return found.onlySyntax(NOT_COMPILED);
             return found.with(changed.isEmpty() ? errors : analyze(compiler, unit, changed, libraries.paths, lombok, options));
+        } catch (Compiler.Stopped stopped) {
+            throw stopped;
         } catch (OutOfMemoryError full) {
             compiler.close();
             return found.onlySyntax(NOT_COMPILED);
@@ -146,13 +148,10 @@ final class Syntax {
                 Path code = other.path.resolve("src/" + kind + "/java");
                 Path classes = other.path.resolve(kind.equals("main") ? "target/classes" : "target/test-classes");
                 if (!Files.isDirectory(code)) continue;
-                try (Stream<Path> files = Files.walk(code)) {
-                    for (Path path : (Iterable<Path>) files::iterator) {
-                        String name = path.toString();
-                        if (!name.endsWith(".java") || name.endsWith("-info.java") || path.equals(file)) continue;
-                        File made = classes.resolve(code.relativize(path).toString().replaceFirst("\\.java$", ".class")).toFile();
-                        if (made.lastModified() < path.toFile().lastModified()) found.add(path);
-                    }
+                for (Path path : Project.codeIn(code)) {
+                    if (path.toString().endsWith("-info.java") || path.equals(file)) continue;
+                    File made = classes.resolve(code.relativize(path).toString().replaceFirst("\\.java$", ".class")).toFile();
+                    if (made.lastModified() < path.toFile().lastModified()) found.add(path);
                 }
             }
         }
@@ -168,11 +167,11 @@ final class Syntax {
         for (Path other : others) units.add(Compiler.inMemory(other.toUri(), read(other)));
         List<Diagnostic<? extends JavaFileObject>> found = new ArrayList<>();
         boolean[] isBroken = {false};
-        compiler.task(libraries, List.of(), all, lombok, problem -> {
+        compiler.analyze(compiler.task(libraries, List.of(), all, lombok, problem -> {
             // It says so when it does not know this version of Java.
             if (problem.getMessage(Locale.ENGLISH).contains("lombok will not work")) isBroken[0] = true;
             keepError(problem, unit, found);
-        }, units).analyze();
+        }, units));
         if (isBroken[0]) throw new IllegalStateException("Lombok does not work");
         return found;
     }

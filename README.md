@@ -90,6 +90,8 @@ here.
   that do not exist, and wrong names and types are marked. Without a `pom.xml`, only the syntax is looked at.
 - **Suggestions** come while you type, and after a dot: variables, fields and methods, also those that Lombok makes, classes of
   the project, of its libraries and of the JDK, with their import, keywords, and templates such as `sout`, `psvm`, `fori`, `iter`, `ifn` and `trycatch`.
+  What has the type that is needed comes first, with the values of an enum. `sb` finds `StringBuilder`, `Collectors.` works before it is
+  imported, and the name of a method from above, typed right in a class, overrides it.
 - **Libraries:** `Cmd`+click a class, a method or a field. When it is not in the project, its code is opened in a tab
   that cannot be edited: from the `-sources.jar` in `~/.m2`, from the JDK, or else decompiled. You can go on from there.
 
@@ -107,7 +109,7 @@ syntax is checked until you compile the project.
 
 All of this is done by one Java program for all projects. It starts with the first `.java` file that you open, and ends when it was not used
 for 2 minutes. Its heap has a limit of 256 MB, and it takes about 300 MB in all while you type. Only the libraries of the last two modules are open in it. The names
-of all classes are not kept in memory, but in files.
+of all classes are not kept in memory, but in files; only those with the first letter of the word that is typed are.
 
 ## What it does on your Mac
 

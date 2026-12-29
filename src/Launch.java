@@ -150,7 +150,8 @@ final class Launch {
         Path file = Path.of(config.folder);
         Path root = file.getParent();
         for (int depth = config.mainClass.split("\\.").length - 1; depth > 0 && root.getParent() != null; depth--) root = root.getParent();
-        Path classes = settings.folder("classes");
+        // Two classes of the same name would replace each other.
+        Path classes = settings.folder(config.place.isEmpty() ? "classes" : "classes-" + Settings.hash(config.place));
         List<String> libraries = new ArrayList<>(List.of(classes.toString()));
         for (String folder : List.of("lib", "libs")) if (Files.isDirectory(project.top.resolve(folder))) libraries.add(project.top.resolve(folder) + "/*");
         String classpath = String.join(":", libraries);
@@ -267,18 +268,17 @@ final class Launch {
     private void ready(String nonce, int port) throws IOException {
         if (nonce == null) return;
         say("Waiting for the debugger on port " + port + ". In the Java tab it comes by itself; otherwise right-click the project and choose \"Java: Attach debugger\".");
-        script.append("printf '%s\\n' ").append(quote(nonce)).append(' ').append(port).append(" > ").append(quote(Debugger.state(settings).toString())).append('\n');
+        // One for its own debugger, and one for whoever asks for the last program.
+        for (String of : List.of(nonce, "")) {
+            script.append("printf '%s\\n' ").append(quote(nonce)).append(' ').append(port).append(" > ").append(quote(Debugger.state(settings, of).toString())).append('\n');
+        }
     }
 
+    /** Any one: it is only taken once the code is compiled, and until then another program may look for one too. */
     private static int freePort() throws IOException {
-        for (int port = 5005; port < 5055; port++) {
-            try (ServerSocket socket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
-                return socket.getLocalPort();
-            } catch (java.net.BindException taken) {
-                // The next one then.
-            }
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            return socket.getLocalPort();
         }
-        throw new Problem("The ports 5005 to 5054 are all in use.");
     }
 
     private void say(String text) {

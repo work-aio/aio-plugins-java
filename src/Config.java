@@ -24,6 +24,8 @@ final class Config {
     final Map<String, String> environment = new LinkedHashMap<>();
     /** Empty for the top of the repository. */
     String folder = "";
+    /** The file, when others without a module have the same class. */
+    String place = "";
     String mavenProfiles = "";
     final List<String> goals = new ArrayList<>();
     /** Only for Tomcat. */
@@ -32,7 +34,7 @@ final class Config {
     String tomcatHome = "";
 
     String id() {
-        String place = module == null ? "" : module.folder;
+        String place = module == null ? this.place : module.folder;
         return (fromIntelliJ ? "intellij" : "found") + ":" + type.name().toLowerCase() + ":" + (fromIntelliJ ? name : place + ":" + mainClass);
     }
 
