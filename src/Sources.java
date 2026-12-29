@@ -3,10 +3,15 @@ import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.TypeParameterTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
+import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.TreeScanner;
@@ -41,13 +46,16 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.ModuleElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
 import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 
-/** Finds the code of a library or of the JDK that a name leads to. */
+/** Finds the code that a name leads to: in the project, in a library or in the JDK. */
 final class Sources {
     private static final String JDK = "jdk";
     private static final String DECOMPILER = "https://repo.maven.apache.org/maven2/org/vineflower/vineflower/1.12.0/vineflower-1.12.0.jar";
@@ -76,25 +84,52 @@ final class Sources {
         this.compiler = compiler;
     }
 
-    /** Where a name leads: a class by its file, and maybe something in it. */
-    private record Target(String module, String outer, List<String> nested, Element member) {}
+    /** Where a name leads: a class by its file, and maybe something in it. Or `place`, in the code that the name is in. */
+    private record Target(String module, String outer, List<String> nested, Element member, Place place) {}
+
+    /** Both from 1, and counted as in the window. */
+    private record Place(int line, int column) {}
+
+    /** The name that was clicked. `column` is 0 when it is not known, and `qualifier` is what is before the dot. */
+    private record Word(String name, int line, int column, String qualifier) {}
 
     /** The code that a name is in. `container` is a .jar, "jdk", or null for a file of the project. */
     private record Origin(Project.Module module, String container, String outer, String text, URI file) {}
 
-    /** Null when the project has it itself, or nobody knows it. */
-    Map<String, Object> answer(Map<String, Object> asked, Syntax.Lookup lookup) throws IOException, InterruptedException {
-        String name = (String) asked.get("name");
-        int line = ((Number) asked.get("line")).intValue();
-        String qualifier = (String) asked.get("qualifier");
+    /**
+     * Null when nobody knows it. What is in the project itself is only told to an app that asks for `places`. That is
+     * mostly found with the libraries that are known `now`. Only for the others, Maven is waited for with `later`.
+     */
+    Map<String, Object> answer(Map<String, Object> asked, Syntax.Lookup now, Syntax.Lookup later) throws IOException, InterruptedException {
         Origin origin = originOf(asked);
+        Syntax.Libraries known = now.of(origin.module, true);
+        if (known.isAsking()) {
+            Map<String, Object> found = Boolean.TRUE.equals(asked.get("places")) ? answer(asked, origin, new Syntax.Libraries(known.paths(), null, false)) : null;
+            if (found != null) return found;
+            known = later.of(origin.module, true);
+        }
+        return answer(asked, origin, known);
+    }
 
-        Syntax.Libraries known = lookup.of(origin.module, true);
-        Target target = find(origin, known.paths(), name, line, qualifier);
+    private Map<String, Object> answer(Map<String, Object> asked, Origin origin, Syntax.Libraries known) throws IOException, InterruptedException {
+        boolean places = Boolean.TRUE.equals(asked.get("places"));
+        int column = asked.get("column") instanceof Number number ? number.intValue() : 0;
+        var word = new Word((String) asked.get("name"), ((Number) asked.get("line")).intValue(), column, (String) asked.get("qualifier"));
+        List<Path> roots = rootsFor(origin);
+        Target target = find(origin, known.paths(), roots, word);
+        if (target != null && target.place != null) {
+            if (!places) return null;
+            if (origin.container == null) return inProject(Path.of(origin.file), target.place);
+            return inLibrary(origin.module, origin.container, target.module, origin.outer, origin.text, target.place.line);
+        }
         String container = null;
         if (target != null) {
             String file = target.outer.replace('.', '/') + ".java";
-            for (Path sources : project.sources(true)) if (Files.exists(sources.resolve(file))) return null;
+            for (Path sources : roots) {
+                Path found = sources.resolve(file);
+                // What is on screen can be newer.
+                if (Files.exists(found)) return places ? inProject(found, placeOf(found.toUri().equals(origin.file) ? origin.text : Syntax.read(found), target)) : null;
+            }
             // A class that is imported has a name also when nobody knows where it is.
             container = target.module.isEmpty() ? jarWith(target.outer, known.paths()) : JDK;
         }
@@ -104,16 +139,48 @@ final class Sources {
             return null;
         }
         String text = textOf(container, target.outer, origin.module);
-        Map<String, Object> key = new LinkedHashMap<>();
-        key.put("module", origin.module == null ? null : origin.module.folder);
-        key.put("container", container);
-        key.put("type", target.outer);
+        return inLibrary(origin.module, container, target.module, target.outer, text, placeOf(text, target).line);
+    }
+
+    private static Map<String, Object> inProject(Path file, Place place) {
         Map<String, Object> answer = new LinkedHashMap<>();
-        answer.put("title", (container.equals(JDK) ? target.module : Path.of(container).getFileName()) + "/" + target.outer.replace('.', '/') + ".java");
+        answer.put("place", file.toString());
+        answer.put("line", place.line);
+        answer.put("column", place.column);
+        return answer;
+    }
+
+    private static Map<String, Object> inLibrary(Project.Module module, String container, String part, String outer, String text, int line) {
+        Map<String, Object> key = new LinkedHashMap<>();
+        key.put("module", module == null ? null : module.folder);
+        key.put("container", container);
+        key.put("type", outer);
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("title", (container.equals(JDK) ? part : Path.of(container).getFileName()) + "/" + outer.replace('.', '/') + ".java");
         answer.put("key", Json.write(key));
-        answer.put("line", lineOf(text, target));
+        answer.put("line", line);
         answer.put("text", text);
         return answer;
+    }
+
+    /** Where the code of the project is. Without a pom.xml, the package tells that for the file itself. */
+    private List<Path> rootsFor(Origin origin) {
+        List<Path> roots = new ArrayList<>(project.sources(true));
+        if (origin.module != null) {
+            // Two applications can have a class of the same name, and its own is meant.
+            roots.sort(Comparator.comparing(root -> root.startsWith(origin.module.path) ? 0 : 1));
+        } else if (origin.container == null) {
+            var named = java.util.regex.Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;").matcher(origin.text);
+            Path folder = Path.of(origin.file).getParent();
+            Path end = named.find() ? Path.of(named.group(1).replace('.', '/')) : null;
+            if (end == null) roots.add(folder);
+            else if (folder.endsWith(end) && folder.getNameCount() > end.getNameCount()) {
+                for (int up = end.getNameCount(); up > 0; up--) folder = folder.getParent();
+                roots.add(folder);
+                if (folder.endsWith("src/test/java") && Files.isDirectory(folder.resolve("../../main/java"))) roots.add(folder.resolve("../../main/java").normalize());
+            }
+        }
+        return roots;
     }
 
     private Origin originOf(Map<String, Object> asked) throws IOException, InterruptedException {
@@ -133,11 +200,10 @@ final class Sources {
 
     // ---------- what the name means ----------
 
-    private Target find(Origin origin, List<String> libraries, String name, int line, String qualifier) throws IOException {
-        List<String> options = new ArrayList<>(List.of("-implicit:none", "-Xmaxerrs", "1"));
+    private Target find(Origin origin, List<String> libraries, List<Path> roots, Word word) throws IOException {
         if (!JDK.equals(origin.container)) {
-            var unit = Compiler.inMemory(origin.file, origin.text);
-            return targetIn(compiler.task(libraries, project.sources(true), options, null, problem -> {}, List.of(unit)), name, line, qualifier);
+            String text = Lombok.expand(origin.text);
+            return targetIn(compiler.lookup(libraries, roots, Compiler.inMemory(origin.file, text)), text, origin.text, word);
         }
         // A class of java.base cannot be in another module, so it takes the place of the one there.
         Path patch = Files.createTempDirectory("aio-java");
@@ -146,14 +212,15 @@ final class Sources {
             Path file = patch.resolve(origin.outer.replace('.', '/') + ".java");
             Files.createDirectories(file.getParent());
             Files.writeString(file, origin.text);
-            options.addAll(List.of("-proc:none", "--patch-module", moduleOf(origin.outer) + "=" + patch));
-            return targetIn((JavacTask) alone.getTask(null, files, problem -> {}, options, null, files.getJavaFileObjects(file)), name, line, qualifier);
+            List<String> options = List.of("-implicit:none", "-Xmaxerrs", "1", "-proc:none", "--patch-module", moduleOf(origin.outer) + "=" + patch);
+            return targetIn((JavacTask) alone.getTask(null, files, problem -> {}, options, null, files.getJavaFileObjects(file)), origin.text, origin.text, word);
         } finally {
             delete(patch);
         }
     }
 
-    private static Target targetIn(JavacTask task, String name, int line, String qualifier) throws IOException {
+    /** `text` is what the compiler reads, and `shown` is what is on screen. */
+    private static Target targetIn(JavacTask task, String text, String shown, Word word) throws IOException {
         CompilationUnitTree tree = task.parse().iterator().next();
         try {
             task.analyze();
@@ -162,8 +229,23 @@ final class Sources {
         } catch (RuntimeException | Error tooBroken) {
             // What was understood before that can be enough.
         }
-        Element element = elementAt(tree, Trees.instance(task), name, line, qualifier);
-        return element == null ? null : targetOf(element, task);
+        Trees trees = Trees.instance(task);
+        Element element = new Clicked(tree, trees, task, text, word).element();
+        if (element == null) return null;
+        Place place = declaredIn(tree, trees, text, element);
+        // What Lombok adds is not on screen.
+        if (place != null && isAt(shown, place, element)) return new Target(moduleNameOf(element, task), "", List.of(), element, place);
+        return targetOf(element, task);
+    }
+
+    private static boolean isAt(String text, Place place, Element element) {
+        List<String> lines = text.lines().skip(place.line - 1).limit(1).toList();
+        String name = nameOf(element);
+        return !lines.isEmpty() && lines.get(0).startsWith(name, place.column - 1);
+    }
+
+    private static String nameOf(Element element) {
+        return (element.getKind() == ElementKind.CONSTRUCTOR ? element.getEnclosingElement() : element).getSimpleName().toString();
     }
 
     private static String moduleOf(String type) {
@@ -183,40 +265,236 @@ final class Sources {
         }
     }
 
-    private static Element elementAt(CompilationUnitTree unit, Trees trees, String name, int line, String qualifier) {
-        List<Element> found = new ArrayList<>();
-        var positions = trees.getSourcePositions();
+    /** Finds what the clicked name stands for. */
+    private static final class Clicked extends TreePathScanner<Void, Void> {
+        private final CompilationUnitTree unit;
+        private final Trees trees;
+        private final JavacTask task;
+        private final String text;
+        private final Word word;
+        private final SourcePositions positions;
+        private final List<Element> found = new ArrayList<>();
+
+        Clicked(CompilationUnitTree unit, Trees trees, JavacTask task, String text, Word word) {
+            this.unit = unit;
+            this.trees = trees;
+            this.task = task;
+            this.text = text;
+            this.word = word;
+            positions = trees.getSourcePositions();
+        }
+
+        Element element() {
+            scan(new TreePath(unit), null);
+            return found.isEmpty() ? null : found.get(0);
+        }
+
+        private boolean isHere(long start) {
+            if (start < 0) return false;
+            Place place = placeAt(unit, start);
+            return place.line == word.line && (word.column == 0 || place.column == word.column);
+        }
+
+        /** `start` is where the name begins; `before` is what is in front of the dot. */
+        private void look(CharSequence own, long start, Tree before) {
+            if (!own.toString().equals(word.name) || !isHere(start)) return;
+            Element element = meant(before);
+            if (element == null) return;
+            // Without a column, the one that was clicked goes first when the line has the name more than once.
+            boolean isSame = before == null ? word.qualifier == null : word.qualifier != null && before.toString().replaceAll("\\(.*\\)$", "").endsWith(word.qualifier);
+            found.add(isSame ? 0 : found.size(), element);
+        }
+
+        private Element meant(Tree before) {
+            TreePath path = getCurrentPath();
+            TreePath parent = path.getParentPath();
+            if (parent != null && parent.getLeaf() instanceof ParameterizedTypeTree) parent = parent.getParentPath();
+            // Behind "new" it is the constructor, when there is one.
+            if (parent != null && parent.getLeaf() instanceof NewClassTree made && made.getClassBody() == null && isIn(made.getIdentifier(), path.getLeaf())) {
+                Element constructor = trees.getElement(parent);
+                if (isKnown(constructor) && constructor.getKind() == ElementKind.CONSTRUCTOR) return constructor;
+            }
+            Element element = trees.getElement(path);
+            if (word.name.equals("super") && element instanceof VariableElement) return typeOf(element.asType());
+            if (word.name.equals("this") && element instanceof VariableElement) return typeOf(element.asType());
+            return isKnown(element) ? element : guessed(before);
+        }
+
+        private static boolean isIn(Tree type, Tree leaf) {
+            return type == leaf || type instanceof ParameterizedTypeTree generic && generic.getType() == leaf;
+        }
+
+        private static boolean isKnown(Element element) {
+            return element != null && !(element instanceof TypeElement && element.asType().getKind() == TypeKind.ERROR);
+        }
+
+        private Element typeOf(TypeMirror type) {
+            if (type != null && type.getKind() == TypeKind.ARRAY) return typeOf(((ArrayType) type).getComponentType());
+            Element element = type == null || type.getKind() == TypeKind.ERROR ? null : task.getTypes().asElement(type);
+            return isKnown(element) ? element : null;
+        }
+
+        /** While code is written, what is in the brackets often fits nothing. Then the name and their number have to do. */
+        private Element guessed(Tree before) {
+            TreePath path = getCurrentPath();
+            int count = path.getParentPath().getLeaf() instanceof MethodInvocationTree call && call.getMethodSelect() == path.getLeaf() ? call.getArguments().size() : -1;
+            if (before != null) {
+                TreePath object = new TreePath(path, before);
+                Element type = typeOf(trees.getTypeMirror(object));
+                return member(type == null ? trees.getElement(object) : type, count);
+            }
+            for (TreePath outer = path; outer != null; outer = outer.getParentPath()) {
+                Element element = outer.getLeaf() instanceof ClassTree ? member(trees.getElement(outer), count) : null;
+                if (element != null) return element;
+            }
+            return null;
+        }
+
+        private Element member(Element owner, int count) {
+            if (!(owner instanceof TypeElement type) || !isKnown(owner)) return null;
+            Element best = null;
+            for (Element member : task.getElements().getAllMembers(type)) {
+                if (!member.getSimpleName().contentEquals(word.name)) continue;
+                if (count < 0) {
+                    if (best == null || !(member instanceof ExecutableElement)) best = member;
+                } else if (member instanceof ExecutableElement method) {
+                    if (best == null || method.getParameters().size() == count) best = member;
+                }
+            }
+            return best;
+        }
+
+        @Override
+        public Void visitIdentifier(IdentifierTree tree, Void nothing) {
+            look(tree.getName(), positions.getStartPosition(unit, tree), null);
+            return super.visitIdentifier(tree, nothing);
+        }
+
+        @Override
+        public Void visitMemberSelect(MemberSelectTree tree, Void nothing) {
+            look(tree.getIdentifier(), positions.getEndPosition(unit, tree) - tree.getIdentifier().length(), tree.getExpression());
+            return super.visitMemberSelect(tree, nothing);
+        }
+
+        @Override
+        public Void visitMemberReference(MemberReferenceTree tree, Void nothing) {
+            look(tree.getName(), positions.getEndPosition(unit, tree) - tree.getName().length(), tree.getQualifierExpression());
+            return super.visitMemberReference(tree, nothing);
+        }
+
+        // ---------- the names of what is declared ----------
+
+        private void declared(Tree tree, CharSequence name) {
+            if (name.toString().equals(word.name) && isHere(startOf(unit, positions, text, tree, name))) add(trees.getElement(getCurrentPath()));
+        }
+
+        private void add(Element element) {
+            if (isKnown(element)) found.add(element);
+        }
+
+        @Override
+        public Void visitVariable(VariableTree tree, Void nothing) {
+            declared(tree, tree.getName());
+            if (word.name.matches("va[rl]") && word.column > 0) {
+                // It stands for a type that is not written there. That of Lombok was replaced by the other one.
+                int start = startOf(unit, positions, text, tree, tree.getName());
+                int before = start < 0 ? -1 : text.substring(0, start).stripTrailing().length() - 3;
+                Element element = before >= 0 && text.startsWith("var", before) && isHere(before) ? trees.getElement(getCurrentPath()) : null;
+                if (element != null) add(typeOf(element.asType()));
+            }
+            return super.visitVariable(tree, nothing);
+        }
+
+        @Override
+        public Void visitMethod(MethodTree tree, Void nothing) {
+            Tree owner = getCurrentPath().getParentPath().getLeaf();
+            declared(tree, tree.getReturnType() == null && owner instanceof ClassTree type ? type.getSimpleName() : tree.getName());
+            return super.visitMethod(tree, nothing);
+        }
+
+        @Override
+        public Void visitClass(ClassTree tree, Void nothing) {
+            if (!tree.getSimpleName().isEmpty()) declared(tree, tree.getSimpleName());
+            return super.visitClass(tree, nothing);
+        }
+
+        @Override
+        public Void visitTypeParameter(TypeParameterTree tree, Void nothing) {
+            declared(tree, tree.getName());
+            return super.visitTypeParameter(tree, nothing);
+        }
+    }
+
+    private static Place placeAt(CompilationUnitTree unit, long position) {
         var lines = unit.getLineMap();
+        long line = lines.getLineNumber(position);
+        return new Place((int) line, (int) (position - lines.getStartPosition(line)) + 1);
+    }
+
+    /** Where the name of a declaration begins: not the comment, the annotations or the type before it. */
+    private static int startOf(CompilationUnitTree unit, SourcePositions positions, String text, Tree tree, CharSequence name) {
+        long start = positions.getStartPosition(unit, tree);
+        List<Tree> before = new ArrayList<>();
+        if (tree instanceof MethodTree method) {
+            before.add(method.getModifiers());
+            before.addAll(method.getTypeParameters());
+            before.add(method.getReturnType());
+        }
+        if (tree instanceof ClassTree type) before.add(type.getModifiers());
+        if (tree instanceof VariableTree variable) {
+            before.add(variable.getModifiers());
+            before.add(variable.getType());
+        }
+        for (Tree item : before) if (item != null) start = Math.max(start, positions.getEndPosition(unit, item));
+        var word = java.util.regex.Pattern.compile("(?<![\\w$])" + java.util.regex.Pattern.quote(name.toString()) + "(?![\\w$])").matcher(text);
+        return start >= 0 && start <= text.length() && word.find((int) start) ? word.start() : (int) start;
+    }
+
+    /** Where this file declares it, or null. */
+    private static Place declaredIn(CompilationUnitTree unit, Trees trees, String text, Element element) {
+        Place[] found = {null};
         new TreePathScanner<Void, Void>() {
-            /** `end` is where the name ends; `before` is what is in front of the dot. */
-            private void look(Tree tree, CharSequence own, long start, Tree before) {
-                if (!own.toString().equals(name) || start < 0 || lines.getLineNumber(start) != line) return;
-                Element element = trees.getElement(getCurrentPath());
-                if (element == null || element.asType().getKind() == TypeKind.ERROR) return;
-                // The one that was clicked goes first, when the line has the name more than once.
-                boolean isSame = before == null ? qualifier == null : qualifier != null && before.toString().replaceAll("\\(.*\\)$", "").endsWith(qualifier);
-                found.add(isSame ? 0 : found.size(), element);
+            @Override
+            public Void scan(Tree tree, Void nothing) {
+                return found[0] == null ? super.scan(tree, nothing) : null;
+            }
+
+            private void look(Tree tree) {
+                if (trees.getElement(getCurrentPath()) != element) return;
+                int start = startOf(unit, trees.getSourcePositions(), text, tree, nameOf(element));
+                if (start >= 0) found[0] = placeAt(unit, start);
             }
 
             @Override
-            public Void visitIdentifier(IdentifierTree tree, Void nothing) {
-                look(tree, tree.getName(), positions.getStartPosition(unit, tree), null);
-                return super.visitIdentifier(tree, nothing);
+            public Void visitVariable(VariableTree tree, Void nothing) {
+                look(tree);
+                return super.visitVariable(tree, nothing);
             }
 
             @Override
-            public Void visitMemberSelect(MemberSelectTree tree, Void nothing) {
-                look(tree, tree.getIdentifier(), positions.getEndPosition(unit, tree) - tree.getIdentifier().length(), tree.getExpression());
-                return super.visitMemberSelect(tree, nothing);
+            public Void visitMethod(MethodTree tree, Void nothing) {
+                look(tree);
+                return super.visitMethod(tree, nothing);
             }
 
             @Override
-            public Void visitMemberReference(MemberReferenceTree tree, Void nothing) {
-                look(tree, tree.getName(), positions.getEndPosition(unit, tree) - tree.getName().length(), tree.getQualifierExpression());
-                return super.visitMemberReference(tree, nothing);
+            public Void visitClass(ClassTree tree, Void nothing) {
+                look(tree);
+                return super.visitClass(tree, nothing);
+            }
+
+            @Override
+            public Void visitTypeParameter(TypeParameterTree tree, Void nothing) {
+                look(tree);
+                return super.visitTypeParameter(tree, nothing);
             }
         }.scan(new TreePath(unit), null);
-        return found.isEmpty() ? null : found.get(0);
+        return found[0];
+    }
+
+    private static String moduleNameOf(Element element, JavacTask task) {
+        ModuleElement module = task.getElements().getModuleOf(element);
+        return module == null || module.isUnnamed() ? "" : module.getQualifiedName().toString();
     }
 
     /** Null for what is only in the file itself, such as a variable. */
@@ -234,67 +512,81 @@ final class Sources {
             nested.add(0, type.getSimpleName().toString());
             type = outer;
         }
-        ModuleElement module = task.getElements().getModuleOf(type);
-        String name = module == null || module.isUnnamed() ? "" : module.getQualifiedName().toString();
-        return new Target(name, ((TypeElement) type).getQualifiedName().toString(), nested, member);
+        return new Target(moduleNameOf(type, task), ((TypeElement) type).getQualifiedName().toString(), nested, member, null);
     }
 
     // ---------- where it is written ----------
 
-    private static int lineOf(String text, Target target) {
-        int[] best = {1, -1};
+    private static Place placeOf(String text, Target target) {
+        List<String> path = new ArrayList<>(List.of(target.outer.substring(target.outer.lastIndexOf('.') + 1)));
+        path.addAll(target.nested);
         try {
             JavacTask task = Compiler.parser(Compiler.inMemory(URI.create("string:///A.java"), text), List.of(), problem -> {});
             CompilationUnitTree unit = task.parse().iterator().next();
             var positions = Trees.instance(task).getSourcePositions();
-            List<String> path = new ArrayList<>(List.of(target.outer.substring(target.outer.lastIndexOf('.') + 1)));
-            path.addAll(target.nested);
-            new TreeScanner<Void, List<String>>() {
-                private void offer(Tree tree, CharSequence name, int score) {
-                    if (score <= best[1]) return;
-                    // Not the comment or the annotations before it, but the line with the name.
-                    int start = (int) positions.getStartPosition(unit, tree);
-                    if (tree instanceof MethodTree method) start = (int) Math.max(start, positions.getEndPosition(unit, method.getModifiers()));
-                    if (tree instanceof ClassTree type) start = (int) Math.max(start, positions.getEndPosition(unit, type.getModifiers()));
-                    if (tree instanceof VariableTree variable) start = (int) Math.max(start, positions.getEndPosition(unit, variable.getModifiers()));
-                    var word = java.util.regex.Pattern.compile("\\b" + java.util.regex.Pattern.quote(name.toString()) + "\\b").matcher(text);
-                    if (word.find(Math.max(0, start))) start = word.start();
-                    best[0] = (int) unit.getLineMap().getLineNumber(Math.max(0, start));
-                    best[1] = score;
-                }
-
-                @Override
-                public Void visitClass(ClassTree tree, List<String> outer) {
-                    List<String> here = new ArrayList<>(outer);
-                    here.add(tree.getSimpleName().toString());
-                    if (here.equals(path)) {
-                        offer(tree, tree.getSimpleName(), 0);
-                        if (target.member != null) for (Tree item : tree.getMembers()) member(item, tree);
-                    }
-                    return super.visitClass(tree, here);
-                }
-
-                private void member(Tree item, ClassTree owner) {
-                    String wanted = target.member.getSimpleName().toString();
-                    if (item instanceof VariableTree field && field.getName().contentEquals(wanted)) offer(item, wanted, 1);
-                    if (!(item instanceof MethodTree method) || !method.getName().contentEquals(wanted)) return;
-                    if (!(target.member instanceof ExecutableElement element)) return;
-                    var given = method.getParameters();
-                    var parameters = element.getParameters();
-                    int score = 1;
-                    if (given.size() == parameters.size()) {
-                        score += 100;
-                        for (int index = 0; index < given.size(); index++) {
-                            if (simple(given.get(index).getType().toString()).equals(simple(parameters.get(index).asType().toString()))) score++;
-                        }
-                    }
-                    offer(item, wanted.equals("<init>") ? owner.getSimpleName() : wanted, score);
-                }
-            }.scan(unit, List.of());
+            Place found = placeIn(unit, positions, text, path, target.member, false);
+            // The builder of Lombok is in no file: what it sets are fields of the class around it.
+            if (found == null && path.size() > 1 && path.get(path.size() - 1).matches(".*Builder(Impl)?")) {
+                found = placeIn(unit, positions, text, path.subList(0, path.size() - 1), target.member, true);
+            }
+            if (found != null) return found;
         } catch (IOException closing) {
             // The line is known all the same.
         }
-        return best[0];
+        return new Place(1, 1);
+    }
+
+    /** The class at least, or null when it is not there. */
+    private static Place placeIn(CompilationUnitTree unit, SourcePositions positions, String text, List<String> path, Element wantedMember, boolean isBuilder) {
+        int[] best = {0, -1};
+        new TreeScanner<Void, List<String>>() {
+            private void offer(Tree tree, CharSequence name, int score) {
+                if (score <= best[1]) return;
+                best[0] = Math.max(0, startOf(unit, positions, text, tree, name));
+                best[1] = score;
+            }
+
+            @Override
+            public Void visitClass(ClassTree tree, List<String> outer) {
+                List<String> here = new ArrayList<>(outer);
+                here.add(tree.getSimpleName().toString());
+                if (here.equals(path)) {
+                    offer(tree, tree.getSimpleName(), 0);
+                    if (wantedMember != null) for (Tree item : tree.getMembers()) member(item, tree);
+                }
+                return super.visitClass(tree, here);
+            }
+
+            private void member(Tree item, ClassTree owner) {
+                String wanted = wantedMember.getSimpleName().toString();
+                boolean isMethod = wantedMember instanceof ExecutableElement;
+                if (item instanceof VariableTree field) {
+                    String name = field.getName().toString();
+                    if (!isMethod && name.equals(wanted)) offer(item, name, 3);
+                    // What Lombok or a record makes for a field is in no file.
+                    else if (isMethod && Lombok.isFor(wanted, name)) offer(item, name, 2);
+                    else if (isBuilder && name.equals(wanted + "s")) offer(item, name, 1);
+                }
+                if (!(item instanceof MethodTree method)) return;
+                if (isBuilder) {
+                    if (!Lombok.marksOf(method.getModifiers().getAnnotations()).containsKey("Builder")) return;
+                    for (VariableTree part : method.getParameters()) if (part.getName().contentEquals(wanted)) offer(part, wanted, 2);
+                    return;
+                }
+                if (!method.getName().contentEquals(wanted) || !(wantedMember instanceof ExecutableElement element)) return;
+                var given = method.getParameters();
+                var parameters = element.getParameters();
+                int score = 3;
+                if (given.size() == parameters.size()) {
+                    score += 100;
+                    for (int index = 0; index < given.size(); index++) {
+                        if (simple(given.get(index).getType().toString()).equals(simple(parameters.get(index).asType().toString()))) score++;
+                    }
+                }
+                offer(item, wanted.equals("<init>") ? owner.getSimpleName() : wanted, score);
+            }
+        }.scan(unit, List.of());
+        return best[1] < 0 ? null : placeAt(unit, best[0]);
     }
 
     /** `List` for `java.util.List<? super T>`, and `T[]` for `T...`. */

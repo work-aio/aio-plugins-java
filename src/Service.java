@@ -135,7 +135,8 @@ final class Service {
         Project project = projectAt(Path.of((String) asked.get("project")).toRealPath());
         Settings settings = new Settings(project.top);
         String what = (String) asked.get("do");
-        if (what.equals("source")) return new Sources(project, settings, compiler).answer(asked, (module, tests) -> libraries(project, settings, module, tests, PATIENCE));
+        if (what.equals("source")) return new Sources(project, settings, compiler).answer(asked, (module, tests) -> libraries(project, settings, module, tests, 0),
+            (module, tests) -> libraries(project, settings, module, tests, PATIENCE));
 
         Path file = project.top.resolve((String) asked.get("path")).normalize();
         String text = (String) asked.get("text");

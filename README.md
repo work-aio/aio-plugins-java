@@ -92,7 +92,10 @@ here.
   the project, of its libraries and of the JDK, with their import, keywords, and templates such as `sout`, `psvm`, `fori`, `iter`, `ifn` and `trycatch`.
   What has the type that is needed comes first, with the values of an enum. `sb` finds `StringBuilder`, `Collectors.` works before it is
   imported, and the name of a method from above, typed right in a class, overrides it.
-- **Libraries:** `Cmd`+click a class, a method or a field. When it is not in the project, its code is opened in a tab
+- **Declarations:** `Cmd`+click a name to go where the compiler says that it is declared: a class, a constructor, a method, a field or a
+  variable, also after `var` and in a lambda. A method that Lombok makes leads to its field, unless you wrote it yourself. The
+  project need not be compiled. This needs Work-AiO 0.5.0 or later.
+- **Libraries:** When the name is not in the project, its code is opened in a tab
   that cannot be edited: from the `-sources.jar` in `~/.m2`, from the JDK, or else decompiled. You can go on from there.
 
 For imports, types and libraries, Maven is asked which libraries there are, and downloads those that are missing. It

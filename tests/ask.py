@@ -3,6 +3,7 @@ The group is one of these projects; what is about code is asked with "main"."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -72,6 +73,26 @@ def source(project, name, word, line, qualifier, title, text):
     return found
 
 
+def place(project, name, marked, file, wanted):
+    """`|` in the code is in front of the name that is clicked, and `wanted` is the code at the place that has to be found."""
+    before = "    static Good empty() {\n"
+    text = read(project, name)
+    at = text.index(before) + len(before)
+    cursor = at + marked.index("|")
+    text = text[:at] + marked.replace("|", "", 1) + text[at:]
+    word = re.match(r"\w+", text[cursor:])[0]
+    line = text.count("\n", 0, cursor) + 1
+    column = cursor - text.rfind("\n", 0, cursor)
+    found = ask(do="source", project=f"{work}/{project}", path=f"{work}/{project}/{path_of(name)}", text=text, name=word, line=line, column=column, qualifier=None, key=None, places=True)
+    there = ""
+    if isinstance(found, dict) and "place" in found:
+        with open(found["place"]) as code:
+            code = text if found["place"].endswith(path_of(name)) else code.read()
+        there = code.split("\n")[found["line"] - 1][found["column"] - 1:]
+    is_right = found is None if file is None else isinstance(found, dict) and found.get("place", "").endswith(f"/{file}.java") and there.startswith(wanted)
+    tell(f"{project} place {marked.strip()}", is_right, [str(found)[:300], there])
+
+
 ONLY = "1:1: info: Only the syntax was checked"
 
 if group == "missing":
@@ -79,8 +100,8 @@ if group == "missing":
     problems("missing", "BadType", ONLY)
 elif group != "main":
     problems(group, "Good")
-    if group == "old":
-        problems("old", "BadType", "4:15: error: incompatible types", "5:5: error: cannot find symbol")
+    if group in ("old", "broken"):
+        problems(group, "BadType", "4:15: error: incompatible types", "5:5: error: cannot find symbol")
 else:
     problems("main", "Good")
     problems("main", "BadSyntax", "4:16: error: ")
@@ -174,6 +195,34 @@ else:
     further = ask(do="source", project=f"{work}/main", path=None, text=None, name=word, line=line, qualifier=None, key=found["key"])
     tell("from one library to the next", isinstance(further, dict) and further["title"].endswith(f"/{word}.java"), str(further)[:300])
     source("main", "Good", "Person", 10, None, None, "")
+
+    # What is in the project is told to an app that asks for it.
+    for code, file, wanted in [
+        ("|empty();", "Good", "empty() {"),
+        ("Person one = null; |one.getName();", "Good", "one = null"),
+        ("Person one = null; one.|getName();", "Person", "name;"),
+        ("new Person().|setName(null);", "Person", "name;"),
+        ("var one = new Good(null).people.get(0); one.|getName();", "Person", "name;"),
+        ("List.of(new Person()).stream().map(it -> it.|getName());", "Person", "name;"),
+        ("List.of(new Person()).stream().map(it -> |it.getName());", "Good", "it -> "),
+        ("List.of(new Person()).stream().map(Person::|getName);", "Person", "name;"),
+        ("|var one = List.of(new Person()).get(0);", "Person", "Person {"),
+        ("int one = 1; Object two = (Object) one; two.equals(two.equals(|one));", "Good", "one = 1"),
+        ("new |Good(List.of());", "Good", "Good {"),
+        # What Lombok makes of a class, and what is written by hand in it.
+        ("sample.core.Hand.builder().|size(1).build();", "Hand", "size;"),
+        ("sample.core.Hand.builder().size(1).|name(null).build();", "Hand", "name;"),
+        ("sample.core.Hand.builder().size(1).build().|getSize();", "Hand", "getSize() {"),
+        ("sample.core.Hand.|builder();", "Hand", "Hand {"),
+        ("sample.core.Hand.of(1, null, true).withName(null).|isOpen();", "Hand", "open;"),
+        ("new sample.core.|Hand(1);", "Hand", "Hand(int size)"),
+        ("sample.core.Hand.Child.builder().|name(null).more(1).build();", "Hand", "name; }"),
+        ("sample.core.Hand.Child.builder().name(null).|more(1).build();", "Hand", "more;"),
+        # This fits nothing yet.
+        ("sample.core.Hand.of(1, null, true).|both(1, unknown(), 3);", "Hand", "both(int a"),
+        ("// |people", None, ""),
+    ]:
+        place("main", "Good", f"        {code}\n", file, wanted)
     source("locked", "Good", "List", 10, None, "java.base/java/util/List.java", "interface List<")
 
 service.stdin.close()

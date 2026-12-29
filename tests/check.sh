@@ -46,6 +46,34 @@ XML
 </project>
 XML
   printf 'package sample.core;\n\n@lombok.Data\npublic class Person {\n    private String name;\n}\n' > "$top/core/src/main/java/sample/core/Person.java"
+  cat > "$top/core/src/main/java/sample/core/Hand.java" << JAVA
+package sample.core;
+
+import lombok.*;
+import lombok.experimental.SuperBuilder;
+
+@Value @Builder @With @AllArgsConstructor(staticName = "of")
+public class Hand {
+    int size;
+    String name;
+    boolean open;
+
+    public Hand(int size) { this(size, null, false); }
+
+    public int getSize() { return size; }
+
+    public void both(int a) {}
+    public void both(int a, int b) {}
+
+    @SuperBuilder
+    public static class Parent { private String name; }
+
+    @SuperBuilder
+    public static class Child extends Parent {
+        private int more;
+    }
+}
+JAVA
   cat > "$code/Good.java" << JAVA
 package sample.app;
 
@@ -88,11 +116,14 @@ ok() {
 
 nothing_compiled() { [ -z "$(find "$work"/*/*/target -name '*.class' 2> /dev/null)" ]; }
 
-for name in main locked offline missing chosen; do project "$name"; done
+for name in main locked offline missing chosen broken; do project "$name"; done
+# Half a download: this is no .jar.
+echo nothing > "$work/broken/half.jar"
+perl -pi -e "s|<dependencies>|<dependencies><dependency><groupId>sample</groupId><artifactId>half</artifactId><version>1</version><scope>system</scope><systemPath>$work/broken/half.jar</systemPath></dependency>|" "$work/broken/app/pom.xml"
 project missing 0.0.0-none
 # This version of Lombok does not work with any Java that the plugin can run in.
 project old 3.18.0 1.16.6
-for name in main offline missing chosen old; do allow "$name"; done
+for name in main offline missing chosen old broken; do allow "$name"; done
 # Counts how often Maven goes online there.
 printf '#!/bin/bash\n[[ "$*" == *--offline* ]] || echo online >> "%s"\nexec "%s" "$@"\n' "$work/online" "$(type -p mvn)" > "$work/missing/mvnw"
 chmod +x "$work/missing/mvnw"
@@ -108,7 +139,7 @@ printf '#!/bin/bash\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$work/calls" "$(type 
 chmod +x "$work/mvn"
 printf 'maven\t%s\nprofiles\textra\n' "$work/mvn" > "$choice"
 
-for group in main offline missing chosen old; do
+for group in main offline missing chosen old broken; do
   {
     python3 "$(dirname "$0")/ask.py" "$work" "$java" "$group" > "$work/results/$group.txt" 2> "$work/results/$group.python" || true
     tail -1 "$work/results/$group.txt" | grep -q 'ends with the app' ||

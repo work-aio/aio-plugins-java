@@ -11,10 +11,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.zip.ZipFile;
 import javax.annotation.processing.Processor;
 import javax.tools.DiagnosticListener;
+import javax.tools.ForwardingJavaFileManager;
+import javax.tools.ForwardingJavaFileObject;
 import javax.tools.JavaCompiler;
+import javax.tools.JavaFileManager;
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
@@ -79,7 +84,7 @@ final class Compiler implements AutoCloseable {
         StandardJavaFileManager files = open.get(libraries);
         if (files == null) {
             files = compiler.getStandardFileManager(null, java.util.Locale.ENGLISH, null);
-            files.setLocationFromPaths(StandardLocation.CLASS_PATH, libraries.stream().map(Path::of).toList());
+            files.setLocationFromPaths(StandardLocation.CLASS_PATH, libraries.stream().filter(Compiler::isReadable).map(Path::of).toList());
             open.put(List.copyOf(libraries), files);
             if (open.size() > KEPT) {
                 var oldest = open.entrySet().iterator();
@@ -88,6 +93,16 @@ final class Compiler implements AutoCloseable {
             }
         }
         return files;
+    }
+
+    /** With one broken .jar, such as half a download, the compiler would not look at anything. */
+    private static boolean isReadable(String library) {
+        if (!library.endsWith(".jar")) return true;
+        try (ZipFile zip = new ZipFile(library)) {
+            return true;
+        } catch (IOException broken) {
+            return false;
+        }
     }
 
     /** Only for the syntax of a file, so no libraries are opened for it. */
@@ -109,6 +124,45 @@ final class Compiler implements AutoCloseable {
         var task = (JavacTask) compiler.getTask(null, files, problems, all, null, units);
         if (lombok != null) task.setProcessors(processors(lombok));
         return task;
+    }
+
+    /** For looking up names in a file: what Lombok adds is known in all code that it uses, without running Lombok. */
+    JavacTask lookup(List<String> libraries, List<Path> sources, JavaFileObject unit) throws IOException {
+        StandardJavaFileManager files = files(libraries);
+        files.setLocationFromPaths(StandardLocation.SOURCE_PATH, sources);
+        var expanding = new ForwardingJavaFileManager<JavaFileManager>(files) {
+            @Override
+            public Iterable<JavaFileObject> list(Location location, String packageName, Set<JavaFileObject.Kind> kinds, boolean recurse) throws IOException {
+                var found = super.list(location, packageName, kinds, recurse);
+                if (location != StandardLocation.SOURCE_PATH) return found;
+                List<JavaFileObject> all = new ArrayList<>();
+                for (JavaFileObject file : found) all.add(new Expanded(file));
+                return all;
+            }
+
+            @Override
+            public String inferBinaryName(Location location, JavaFileObject file) {
+                return super.inferBinaryName(location, file instanceof Expanded expanded ? expanded.original() : file);
+            }
+        };
+        // Without the last one, a mistake in the file would hide what comes after it.
+        List<String> options = List.of("-proc:none", "-implicit:none", "-Xmaxerrs", "1", "-XDshould-stop.ifError=FLOW");
+        return (JavacTask) compiler.getTask(null, expanding, problem -> {}, options, null, List.of(unit));
+    }
+
+    private static final class Expanded extends ForwardingJavaFileObject<JavaFileObject> {
+        Expanded(JavaFileObject file) {
+            super(file);
+        }
+
+        JavaFileObject original() {
+            return fileObject;
+        }
+
+        @Override
+        public CharSequence getCharContent(boolean ignoreErrors) throws IOException {
+            return Lombok.expand(super.getCharContent(true).toString());
+        }
     }
 
     /** New ones each time, but their classes are only loaded once. */
