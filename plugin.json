@@ -37,5 +37,16 @@
     "files": ["*.java"],
     "gives": ["problems", "completions", "source"]
   },
-  "breakpoints": ["*.java"]
+  "breakpoints": ["*.java"],
+  "new": {
+    "projects": ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "*.java"],
+    "items": [
+      { "title": "Java Class", "icon": "icons/java-class.svg", "file": "${name}.java", "text": "package ${package};\n\npublic class ${name} {\n}\n", "packages": true },
+      { "title": "Groovy Class", "icon": "icons/groovy-class.svg", "file": "${name}.groovy", "text": "package ${package}\n\nclass ${name} {\n}\n", "packages": true },
+      { "title": "Kotlin Class/File", "icon": "icons/kotlin.svg", "file": "${name}.kt", "text": "package ${package}\n\nclass ${name} {\n}\n", "packages": true },
+      { "title": "File", "icon": "icons/file.svg", "file": "${name}" },
+      { "title": "Package", "icon": "icons/package.svg", "packages": true },
+      { "title": "package-info.java", "icon": "icons/package-info.svg", "file": "package-info.java", "text": "package ${package};\n" }
+    ]
+  }
 }

@@ -8,7 +8,7 @@ runs and debugs it, and manages the versions of Java on your Mac. In the editor 
 
 ## Install
 
-It needs Work-AiO 0.4.0 or later, and one JDK of version 17 or later for itself. When there is none, the tab can
+It needs Work-AiO 0.5.1 or later, and one JDK of version 17 or later for itself. When there is none, the tab can
 download it.
 
 1. In Carson CLI click `⚙`.
@@ -83,6 +83,16 @@ another one for each project.
 *Download* gets [Amazon Corretto](https://aws.amazon.com/corretto/) and only keeps it when its checksum is right. It is
 used by this plugin alone: what `java` means in your terminal stays the same. *Remove* deletes only what was downloaded
 here.
+
+## New classes and packages
+
+Right-click a folder in *Files*, or next to the files, for **Java Class**, **Groovy Class**, **Kotlin Class/File**, **File**,
+**Package** and **package-info.java**. They are there in place of *New File…* and *New Folder…* when `pom.xml`, a build file of Gradle
+or a `.java` file is in the folder, or in one above it in the project.
+
+A class gets its `package` line. In `src/main/java` and the like, dots stand for packages: `order.api.Shop` creates `Shop` in
+`order/api`, and *Package* creates `com.example.shop` at once. Elsewhere *Package* creates one folder with the name as you
+typed it.
 
 ## In the editor
 
