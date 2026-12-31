@@ -8,7 +8,7 @@ runs and debugs it, and manages the versions of Java on your Mac. In the editor 
 
 ## Install
 
-It needs Work-AiO 0.5.1 or later, and one JDK of version 17 or later for itself. When there is none, the tab can
+It needs Work-AiO 0.5.2 or later, and one JDK of version 17 or later for itself. When there is none, the tab can
 download it.
 
 1. In Carson CLI click `⚙`.
